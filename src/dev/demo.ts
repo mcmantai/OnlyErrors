@@ -1,0 +1,81 @@
+// Stand-in backend for `npm run dev` in a browser. Never part of a release build.
+import type { ErrorEvent, QueryRequest, Rule, SavedQuery, SearchStep, Settings } from "../types";
+
+const rule = (pattern: string, kind: Rule["kind"], severity: Rule["severity"]): Rule => ({ pattern, kind, severity, enabled: true });
+const rules = [
+  rule("ERROR", "word", "error"), rule("FATAL", "word", "fatal"), rule("Exception", "contains", "error"),
+  rule("Traceback", "contains", "error"), rule("Task timed out", "contains", "timeout"),
+  rule("Unhandled", "contains", "error"), rule("Error:", "contains", "error"),
+  rule('\\bstatus"?\\s*:\\s*"?timeout', "regex", "timeout"),
+];
+let settings: Settings = { profile: "staging", region: "us-east-1", rules, checkUpdates: true };
+let saved: SavedQuery[] = [
+  { id: 1, name: "Lambda timeouts", region: "us-east-1", logGroups: ["/aws/lambda/checkout-api", "/aws/lambda/invoice-export"], range: { kind: "relative", minutes: 1440 }, search: "timed out", rules },
+];
+const groups = ["/aws/lambda/checkout-api", "/aws/lambda/crm-sync", "/aws/lambda/image-resize", "/aws/lambda/invoice-export", "/aws/lambda/session-cleanup", "/ecs/web-frontend", "/aws/apigateway/public"];
+
+const id = (n: number) => `${(0xa1b2c300 + n).toString(16)}-4f1e-4a77-9c21-5d0e8b7a1c44`;
+type Sample = Pick<ErrorEvent, "severity" | "errorType" | "summary" | "raw" | "stackTrace" | "json"> & { group: string };
+const keyError = `Traceback (most recent call last):\n  File "/var/task/handler.py", line 48, in lambda_handler\n    order = load_order(event["detail"]["order_id"])\n  File "/var/task/orders.py", line 112, in load_order\n    return table.get_item(Key={"pk": order_id})["Item"]\nKeyError: 'Item'`;
+const typeErrorJson = JSON.stringify({
+  errorType: "TypeError", errorMessage: "Cannot read properties of undefined (reading 'lineItems')",
+  stack: ["TypeError: Cannot read properties of undefined (reading 'lineItems')", "    at buildInvoice (/var/task/src/invoice.js:87:31)", "    at Runtime.handler (/var/task/index.js:22:18)"],
+  attempt: 2, retryable: false, customer: null,
+}, null, 2);
+const samples: Sample[] = [
+  { group: groups[0], severity: "error", errorType: "KeyError", summary: "[ERROR] KeyError: 'Item'", raw: `[ERROR] KeyError: 'Item'\n${keyError}`, stackTrace: keyError, json: null },
+  { group: groups[3], severity: "error", errorType: "TypeError", summary: "TypeError: Cannot read properties of undefined (reading 'lineItems')", raw: typeErrorJson.replace(/\s*\n\s*/g, ""), stackTrace: (JSON.parse(typeErrorJson).stack as string[]).join("\n"), json: typeErrorJson },
+  { group: groups[3], severity: "timeout", errorType: "Task timed out", summary: "Task timed out after 30.03 seconds", raw: "2026-12-17T18:04:11.201Z Task timed out after 30.03 seconds", stackTrace: null, json: null },
+  { group: groups[5], severity: "fatal", errorType: null, summary: "FATAL password authentication failed for user \"web\"", raw: "FATAL password authentication failed for user \"web\"", stackTrace: null, json: null },
+  { group: groups[1], severity: "error", errorType: "SalesforceExpiredSession", summary: "requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://example.my.salesforce.com/services/data/v61.0/sobjects/Account/describe", raw: "ERROR requests.exceptions.HTTPError: 401 Client Error: Unauthorized", stackTrace: null, json: null },
+];
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** Three steps per log group, so progress, Stop and resuming can be seen. */
+function step(request: Omit<QueryRequest, "logGroups"> & { logGroup: string; token: string | null }): SearchStep {
+  const number = Number(request.token ?? 0);
+  const span = (request.endMs - request.startMs) / 3;
+  const end = request.endMs - span * number;
+  const lambdaFunction = request.logGroup.startsWith("/aws/lambda/") ? request.logGroup.slice(12) : null;
+  const own = samples.filter((s) => s.group === request.logGroup);
+  const events = Array.from({ length: own.length * 4 }, (_, i) => {
+    const { group: logGroup, ...sample } = own[i % own.length];
+    const n = groups.indexOf(logGroup) * 50 + number * 8 + i;
+    return {
+      ...sample, summary: sample.summary.replace("30.03", `30.0${i % 10}`), id: `${logGroup} ${number}-${i}`, timestampMs: Math.round(end - (span * (i + 0.4 + (n % 7) / 10)) / (own.length * 4 + 1)),
+      region: request.region, logGroup, logStream: lambdaFunction ? `2026/12/17/[$LATEST]${id(n).replaceAll("-", "")}` : "web/app/7c1e",
+      requestId: lambdaFunction ? id(n) : null, lambdaFunction,
+    };
+  });
+  return {
+    events: events.filter((e) => e.raw.toLowerCase().includes(request.search.toLowerCase())),
+    token: number < 2 ? String(number + 1) : null,
+  };
+}
+
+export async function demo(command: string, args: Record<string, any>): Promise<unknown> {
+  await wait(command === "search" ? 700 : 120);
+  switch (command) {
+    case "list_profiles": return [{ name: "default", region: "us-west-2" }, { name: "staging", region: "us-east-1" }];
+    case "list_log_groups": return { names: groups.filter((g) => g.includes(args.pattern ?? "")), accountId: "123456789012", truncated: false };
+    case "needs_full_download": return args.rules.some((r: Rule) => r.enabled && r.kind === "regex" && /[()[\]^$]/.test(r.pattern));
+    case "search":
+      if (args.request.search === "fail") throw 'The sign-in for "staging" has expired. If it uses SSO, run: aws sso login --profile staging';
+      return step(args.request);
+    case "get_settings": return structuredClone(settings);
+    case "save_settings": settings = args.settings; return;
+    case "default_rules": return structuredClone(rules);
+    case "list_saved_queries": return structuredClone(saved);
+    case "save_query": {
+      const query = { ...args.query, id: args.query.id ?? Date.now() };
+      saved = [...saved.filter((q) => q.id !== query.id), query];
+      return;
+    }
+    case "delete_saved_query": saved = saved.filter((q) => q.id !== args.id); return;
+    case "check_for_update": return "9.9.9";
+    case "open_downloads": console.info("open downloads"); return;
+    case "export_file": console.info(args.name, args.contents.length); return true;
+  }
+  throw `No demo for ${command}`;
+}

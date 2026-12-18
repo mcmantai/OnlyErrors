@@ -1,0 +1,99 @@
+# OnlyErrors
+
+A small, read-only desktop app for finding and reading errors in AWS CloudWatch Logs. Errors only. No noise.
+
+## Install
+
+1. Download the `.dmg` from the [latest release](https://github.com/mcmantai/OnlyErrors/releases/latest), open it, and drag OnlyErrors into Applications.
+2. Open OnlyErrors. macOS will block it the first time, because the app is not registered with Apple.
+3. Go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+It runs on Apple silicon and Intel Macs. It should build on Windows and Linux too, but that is untested.
+
+**Updating:** the sidebar shows a link when a new version is out. Download it and replace the old app. Your settings and saved queries are kept.
+
+## Build it yourself
+
+Needs Node 20+, Rust, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+
+```bash
+git clone https://github.com/mcmantai/OnlyErrors.git
+cd OnlyErrors
+npm install
+npm run tauri build
+```
+
+The app is created in `src-tauri/target/release/bundle`. To update, run `git pull` and build again.
+
+## Keyboard
+
+Press ⌘K (Ctrl+K elsewhere) for the command palette. It runs any action or saved query, changes the time range, profile or region, and shows the errors in a log group when you type part of its name. To search several log groups at once, press Tab on each one, then Return.
+
+| Shortcut | Action |
+|---|---|
+| ⌘↩ | Run the query, or stop it |
+| ⌘L | Choose log groups |
+| ⌘F | Search error text |
+| ⌘S | Save query |
+| ⌘E | Export as CSV |
+| ⌘1, ⌘2, ⌘, | Explore, Saved Queries, Settings |
+| ⌘G | Switch between grouped errors and every event |
+| ↑ ↓ Esc | Move through the errors, close the details |
+| ← → | Newer or older occurrence of the selected error |
+
+## AWS access
+
+OnlyErrors reads profile names from `~/.aws/config` and `~/.aws/credentials`, and the AWS SDK resolves credentials, including SSO. For an SSO profile, sign in first with `aws sso login --profile NAME`. Profiles that prompt for an MFA code are not supported.
+
+The app can call two operations. A guard on the AWS client blocks everything else before a request is built (`src-tauri/src/aws.rs`). This is the IAM policy it needs:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["logs:DescribeLogGroups", "logs:FilterLogEvents"],
+    "Resource": "*"
+  }]
+}
+```
+
+## Cost
+
+Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs Insights does charge per GB scanned, so the app doesn't use it and the guard blocks it. AWS's normal data transfer rates apply to what is downloaded, which is only the lines that match your rules. Searching very large log groups or long time ranges can be slow; you can stop at any time and continue later.
+
+## How errors are found
+
+1. CloudWatch filters events with a pattern built from your detection rules. AWS supports only simple regular expressions. If a rule uses groups, character sets or anchors, the app asks before downloading every log line in the range and checking them itself.
+2. The app checks each match again. It drops events logged as info, debug or warning, and phrases like "0 errors", unless there is a traceback or a Lambda timeout.
+
+Rules can be edited in Settings. Saved queries keep their own copy.
+
+Repeats of one error are shown as a single row with a count. Two errors are the same when their log group, severity, type, message and failing code line match, ignoring IDs, numbers and times. Counts cover what has been searched so far; a "+" means there is more of the time range left to search.
+
+## What is stored
+
+Settings and saved queries, in a local SQLite file. Credentials and log contents are never written, except when you export results to a file you choose.
+
+## Network use
+
+OnlyErrors talks to AWS, and to GitHub once each time it opens, to ask for the latest version number. The GitHub request contains no logs, AWS details or personal information. You can turn it off in Settings.
+
+## Development
+
+```bash
+npm run tauri dev      # the app
+npm run dev            # the interface in a browser, with demo data
+npm test               # frontend tests
+npm run build && cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+To release a version:
+
+1. Change `version` in `package.json`, run `npm install`, and commit.
+2. Tag the commit and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
+3. GitHub builds the app and creates a draft release. Try the download, then publish the draft. Running copies of OnlyErrors will then show the new version.
+
+## License
+
+[MIT](LICENSE)

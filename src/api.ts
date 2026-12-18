@@ -1,0 +1,33 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type {
+  Profile, Pending, QueryRequest, Rule, SavedQuery, SearchStep, Settings,
+} from "./types";
+
+/** True in a plain browser during development, where demo data stands in for AWS. */
+export const isDemo = import.meta.env.DEV && !isTauri();
+
+async function call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (import.meta.env.DEV && isDemo) {
+    const { demo } = await import("./dev/demo");
+    return demo(command, args) as Promise<T>;
+  }
+  return invoke<T>(command, args);
+}
+
+export const api = {
+  profiles: () => call<Profile[]>("list_profiles"),
+  logGroups: (profile: string, region: string, pattern?: string) =>
+    call<{ names: string[]; accountId: string | null; truncated: boolean }>("list_log_groups", { profile, region, pattern }),
+  search: ({ logGroups: _, ...request }: QueryRequest, { logGroup, token }: Pending) =>
+    call<SearchStep>("search", { request: { ...request, logGroup, token } }),
+  needsFullDownload: (rules: Rule[]) => call<boolean>("needs_full_download", { rules }),
+  settings: () => call<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
+  defaultRules: () => call<Rule[]>("default_rules"),
+  savedQueries: () => call<SavedQuery[]>("list_saved_queries"),
+  saveQuery: (query: SavedQuery) => call<void>("save_query", { query }),
+  deleteQuery: (id: number) => call<void>("delete_saved_query", { id }),
+  checkForUpdate: () => call<string | null>("check_for_update"),
+  openDownloads: () => call<void>("open_downloads"),
+  exportFile: (name: string, contents: string) => call<boolean>("export_file", { name, contents }),
+};

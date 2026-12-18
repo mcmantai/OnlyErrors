@@ -1,0 +1,310 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { version } from "../package.json";
+import { api, isDemo } from "./api";
+import { DEFAULT_RANGE, errorText, fingerprint, keys, mergeEvents, PRESETS, resolveRange } from "./lib";
+import { Menu } from "./components/Menu";
+import { Palette, type Command } from "./components/Palette";
+import { Icon } from "./components/Icon";
+import { regionName, regionOptions } from "./regions";
+import { Explore, type ExploreAction } from "./screens/Explore";
+import { Saved } from "./screens/Saved";
+import { SettingsScreen } from "./screens/Settings";
+import type { ErrorEvent, Pending, Profile, QueryRequest, SavedQuery, Settings, TimeRange } from "./types";
+
+export interface Draft {
+  profile: string;
+  region: string;
+  logGroups: string[];
+  range: TimeRange;
+  search: string;
+  /** The saved query this came from. Its own rules apply instead of the defaults. */
+  saved: SavedQuery | null;
+}
+
+export interface Results {
+  request: QueryRequest;
+  events: ErrorEvent[];
+  /** Log groups not searched to the end yet, because of Stop, an error or a full page. */
+  pending: Pending[];
+}
+
+/** Log groups searched at the same time. AWS allows 5 to 25 calls a second. */
+const PARALLEL = 3;
+/** Errors to collect from one log group before waiting for "Load older errors". */
+const PER_GROUP = 1000;
+
+const SCREENS = [
+  { name: "Explore", icon: "search" },
+  { name: "Saved Queries", icon: "bookmark" },
+  { name: "Settings", icon: "settings" },
+] as const;
+type Screen = (typeof SCREENS)[number]["name"];
+
+export default function App() {
+  const [screen, setScreen] = useState<Screen>("Explore");
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
+  const [draft, setDraft] = useState<Draft>({
+    profile: "", region: "", logGroups: [], range: DEFAULT_RANGE, search: "", saved: null,
+  });
+  const [results, setResults] = useState<Results | null>(null);
+  const [running, setRunning] = useState(false);
+  const [broad, setBroad] = useState<QueryRequest | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const [groupNames, setGroupNames] = useState<string[]>([]);
+  const [grouped, setGrouped] = useState(() => localStorage.getItem("grouped") !== "no");
+  const [update, setUpdate] = useState<string | null>(null);
+  const [palette, setPalette] = useState(false);
+  const [action, setAction] = useState<ExploreAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  const latestRun = useRef(0);
+
+  const refreshSaved = useCallback(async () => setSavedQueries(await api.savedQueries()), []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [profiles, settings] = await Promise.all([api.profiles(), api.settings(), refreshSaved()]);
+        setProfiles(profiles);
+        setSettings(settings);
+        const profile = profiles.find((p) => p.name === settings.profile) ?? profiles[0];
+        setDraft((d) => ({ ...d, profile: profile?.name ?? "", region: settings.region ?? profile?.region ?? "us-east-1" }));
+      } catch (e) {
+        setStartupError(errorText(e));
+      }
+    })();
+  }, [refreshSaved]);
+
+  const checkUpdates = settings?.checkUpdates;
+  useEffect(() => {
+    if (!checkUpdates) return setUpdate(null);
+    let current = true;
+    api.checkForUpdate().then((found) => current && setUpdate(found), () => {});
+    return () => { current = false; };
+  }, [checkUpdates]);
+
+  /** Anything already found stays, and the search can be continued later. */
+  const stop = () => {
+    latestRun.current++;
+    setRunning(false);
+  };
+
+  /** Drops results that no longer match the selected account, and any search in flight. */
+  const clearResults = () => {
+    stop();
+    setResults(null);
+    setBroad(null);
+    setError(null);
+  };
+
+  const changeAccount = (change: { profile?: string; region?: string }) => {
+    clearResults();
+    setGroupNames([]);
+    if (change.profile) setAccountId(null);
+    const ownRegion = change.profile && profiles.find((p) => p.name === change.profile)?.region;
+    setDraft((d) => ({ ...d, ...(ownRegion ? { region: ownRegion } : {}), ...change, logGroups: [], saved: null }));
+  };
+
+  const execute = async (request: QueryRequest, previous: Results | null) => {
+    const run = ++latestRun.current;
+    const current = () => run === latestRun.current;
+    const left = new Set<Pending>(
+      previous ? previous.pending.map((p) => ({ ...p })) : request.logGroups.map((logGroup) => ({ logGroup, token: null })),
+    );
+    const queue = [...left];
+    let events = previous?.events ?? [];
+    const publish = () => setResults({ request, events, pending: [...left].map((p) => ({ ...p })) });
+
+    setRunning(true);
+    setBroad(null);
+    setError(null);
+    publish();
+
+    const worker = async () => {
+      for (let group = queue.shift(); group; group = queue.shift()) {
+        let found = 0;
+        do {
+          const step = await api.search(request, group);
+          if (!current()) return;
+          events = mergeEvents(events, step.events.map((e) => ({ ...e, accountId: null, fingerprint: fingerprint(e) })));
+          found += step.events.length;
+          group.token = step.token;
+          if (!step.token) left.delete(group);
+          publish();
+        } while (group.token && found < PER_GROUP);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: PARALLEL }, worker));
+      if (current()) setRunning(false);
+    } catch (e) {
+      if (!current()) return;
+      stop();
+      setError(errorText(e));
+    }
+  };
+
+  const run = async (from: Draft = draft) => {
+    if (!settings || !from.profile || from.logGroups.length === 0) return;
+    const { profile, region, logGroups, search } = from;
+    const rules = from.saved?.rules ?? settings.rules;
+    const request = { profile, region, logGroups, search, rules, ...resolveRange(from.range) };
+    clearResults();
+    const run = latestRun.current;
+    try {
+      const needsConsent = await api.needsFullDownload(rules);
+      if (run !== latestRun.current) return;
+      if (needsConsent) setBroad(request);
+      else void execute(request, null);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const openSaved = (query: SavedQuery) => {
+    const next: Draft = {
+      profile: draft.profile, region: query.region, logGroups: query.logGroups,
+      range: query.range, search: query.search, saved: query,
+    };
+    if (query.region !== draft.region) setGroupNames([]);
+    setDraft(next);
+    setScreen("Explore");
+    void run(next);
+  };
+
+  const onLoaded = useCallback((names: string[], account: string | null) => {
+    setGroupNames(names);
+    if (account) setAccountId(account);
+  }, []);
+
+  const changeGrouped = (next: boolean) => {
+    localStorage.setItem("grouped", next ? "yes" : "no");
+    setGrouped(next);
+  };
+
+  const explore = (next: ExploreAction) => {
+    setScreen("Explore");
+    setAction(next);
+  };
+  const go = (next: Draft) => {
+    setDraft(next);
+    setScreen("Explore");
+    void run(next);
+  };
+
+  const ready = draft.profile !== "" && draft.logGroups.length > 0;
+  const actions: (Command & { keys?: string })[] = [
+    running
+      ? { value: "stop", label: "Stop searching", keys: "mod+Enter", run: stop }
+      : { value: "run", label: "Run query", keys: "mod+Enter", run: () => (ready ? go(draft) : explore("pick")) },
+    { value: "pick", label: "Choose log groups", keys: "mod+L", run: () => explore("pick") },
+    { value: "search", label: "Search error text", keys: "mod+F", run: () => explore("search") },
+    ...(draft.logGroups.length > 0 ? [{ value: "save", label: "Save query", keys: "mod+S", run: () => explore("save") }] : []),
+    ...(screen === "Explore" && results?.events.length ? [
+      { value: "group", label: grouped ? "Show every event" : "Group repeated errors", keys: "mod+G", run: () => changeGrouped(!grouped) },
+      { value: "csv", label: "Export as CSV", keys: "mod+E", run: () => explore("csv") },
+      { value: "json", label: "Export as JSON", run: () => explore("json") },
+    ] : []),
+    { value: "explore", label: "Go to Explore", keys: "mod+1", run: () => setScreen("Explore") },
+    { value: "saved", label: "Go to Saved Queries", keys: "mod+2", run: () => setScreen("Saved Queries") },
+    { value: "settings", label: "Go to Settings", keys: "mod+,", run: () => setScreen("Settings") },
+  ].map((a) => ({ ...a, group: "Actions", shortcut: "keys" in a && a.keys ? keys(a.keys) : undefined }));
+
+  const commands = (): Command[] => [
+    ...actions,
+    ...savedQueries.map((q) => ({ value: `saved ${q.id}`, group: "Run a saved query", label: q.name, run: () => openSaved(q) })),
+    ...PRESETS.map((p) => ({
+      value: `range ${p.minutes}`, group: "Time range", label: p.label,
+      run: () => {
+        const next: Draft = { ...draft, range: { kind: "relative", minutes: p.minutes } };
+        if (ready) go(next);
+        else setDraft(next);
+      },
+    })),
+    ...groupNames.map((name) => ({
+      value: `group ${name}`, group: "Show errors in", label: name, hidden: true, tickable: true, logGroup: name,
+      run: () => go({ ...draft, logGroups: [name], saved: null }),
+    })),
+    ...profiles.filter((p) => p.name !== draft.profile).map((p) => ({
+      value: `profile ${p.name}`, group: "Switch profile", label: p.name, hidden: true, run: () => changeAccount({ profile: p.name }),
+    })),
+    ...regionOptions(null).filter((o) => o.value !== draft.region).map((o) => ({
+      ...o, value: `region ${o.value}`, group: "Switch region", hidden: true, run: () => changeAccount({ region: o.value }),
+    })),
+  ];
+
+  const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
+  onShortcut.current = (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || !settings || document.querySelector("dialog[open]")) return;
+    const key = e.key.toLowerCase();
+    if (key === "k") {
+      e.preventDefault();
+      if (!e.repeat) setPalette(!palette);
+      return;
+    }
+    const found = !palette && actions.find((a) => a.keys?.toLowerCase() === `mod+${key}`);
+    if (!found) return;
+    e.preventDefault();
+    if (!e.repeat) found.run();
+  };
+  useEffect(() => {
+    const listen = (e: KeyboardEvent) => onShortcut.current(e);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
+
+  if (startupError) return <main className="startup"><h1>OnlyErrors couldn't start</h1><p>{startupError}</p></main>;
+  if (!settings) return null;
+
+  return (
+    <div className="app">
+      <nav className="sidebar" aria-label="Main" data-tauri-drag-region>
+        <div className="brand" data-tauri-drag-region>Only<span>Errors</span> <small>({version})</small></div>
+        <div className="account">
+          <Menu
+            label="Profile" className="account-row" width={260} value={draft.profile} onChange={(profile) => changeAccount({ profile })}
+            options={profiles.map((p) => ({ value: p.name, label: p.name, detail: p.region ?? undefined }))}
+            filter={profiles.length > 8 ? "Find a profile" : undefined}
+          >
+            <Icon name="user" /><span className="value">{draft.profile || "No profiles"}</span>
+          </Menu>
+          <Menu
+            label="Region" className="account-row" width={300} value={draft.region} onChange={(region) => changeAccount({ region })}
+            options={regionOptions(draft.region)} filter="Find a region"
+          >
+            <Icon name="globe" /><span className="value">{regionName(draft.region)}<small>{draft.region}</small></span>
+          </Menu>
+        </div>
+        {SCREENS.map(({ name, icon }) => (
+          <button key={name} className="nav-item" aria-current={screen === name ? "page" : undefined} onClick={() => setScreen(name)}><Icon name={icon} />{name}</button>
+        ))}
+        <div className="sidebar-foot">
+          {update && (
+            <button className="update" onClick={() => api.openDownloads().catch((e) => setError(errorText(e)))}>
+              <Icon name="download" />Version {update} is available
+            </button>
+          )}
+          {isDemo && <p className="demo">Demo data</p>}
+          <button onClick={() => setPalette(true)}><Icon name="command" />Commands<kbd>{keys("mod+K")}</kbd></button>
+        </div>
+      </nav>
+      {screen === "Explore" && (
+        <Explore
+          profiles={profiles} draft={draft} setDraft={setDraft} onOpenSaved={openSaved}
+          results={results} running={running} error={error} onRun={() => void run()} onStop={stop}
+          onMore={() => results && void execute(results.request, results)}
+          broad={broad !== null} onBroad={(go) => (go && broad ? void execute(broad, null) : setBroad(null))}
+          grouped={grouped} onGrouped={changeGrouped}
+          accountId={accountId} onLoaded={onLoaded} action={action} onActionDone={() => setAction(null)}
+          rules={draft.saved?.rules ?? settings.rules} savedQueries={savedQueries}
+          onSaved={refreshSaved}
+        />
+      )}
+      {screen === "Saved Queries" && <Saved queries={savedQueries} onOpen={openSaved} onChange={refreshSaved} onExplore={() => setScreen("Explore")} />}
+      {screen === "Settings" && <SettingsScreen settings={settings} profiles={profiles} onSave={setSettings} />}
+      {palette && <Palette commands={commands()} onClose={() => setPalette(false)} onSearch={(logGroups) => go({ ...draft, logGroups, saved: null })} />}
+    </div>
+  );
+}

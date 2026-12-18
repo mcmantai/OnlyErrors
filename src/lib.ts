@@ -1,0 +1,139 @@
+import type { ErrorEvent, TimeRange } from "./types";
+
+export const PRESETS = [
+  { minutes: 15, label: "Last 15 minutes" },
+  { minutes: 60, label: "Last 1 hour" },
+  { minutes: 180, label: "Last 3 hours" },
+  { minutes: 720, label: "Last 12 hours" },
+  { minutes: 1440, label: "Last 24 hours" },
+  { minutes: 10080, label: "Last 7 days" },
+];
+
+export const DEFAULT_RANGE: TimeRange = { kind: "relative", minutes: 60 };
+export const MAX_LOG_GROUPS = 50;
+
+const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+
+/** Local time, in a fixed-width form that lines up in a column. */
+export function formatTime(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+export const shortDay = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+/** The value a datetime-local input expects. */
+export const toInputTime = (ms: number) => formatTime(ms).slice(0, 16).replace(" ", "T");
+
+export function resolveRange(range: TimeRange, now = Date.now()) {
+  return range.kind === "relative"
+    ? { startMs: now - range.minutes * 60_000, endMs: now }
+    : { startMs: range.startMs, endMs: range.endMs };
+}
+
+export function describeRange(range: TimeRange): string {
+  if (range.kind === "absolute") {
+    return `${formatTime(range.startMs).slice(0, 16)} to ${formatTime(range.endMs).slice(0, 16)}`;
+  }
+  return PRESETS.find((p) => p.minutes === range.minutes)?.label ?? `Last ${range.minutes} minutes`;
+}
+
+const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
+
+/** Shows a shortcut such as "mod+K" the way this system writes it. */
+export const keys = (shortcut: string) => (isMac ? shortcut.replace("mod+", "⌘") : shortcut.replace("mod+", "Ctrl+")).replace("Enter", "↩");
+
+export const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+
+export type SortKey = "timestampMs" | "count" | "severity" | "logGroup" | "summary" | "logStream";
+export interface Sort { key: SortKey; descending: boolean }
+
+const SEVERITY_ORDER = { error: 0, timeout: 1, fatal: 2 };
+
+export function sortEvents(events: ErrorEvent[], { key, descending }: Sort): ErrorEvent[] {
+  const direction = descending ? -1 : 1;
+  return [...events].sort((a, b) => {
+    const order =
+      key === "timestampMs" || key === "count" ? a.timestampMs - b.timestampMs
+      : key === "severity" ? SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]
+      : a[key].localeCompare(b[key]);
+    // Ties always fall back to newest first.
+    return order * direction || b.timestampMs - a.timestampMs;
+  });
+}
+
+/** Blanks out the parts of a message that differ each time the same error happens. */
+const generalize = (text: string) =>
+  text
+    .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, "#")
+    .replace(/\b(?=[a-z]*\d)(?=\d*[a-f])[0-9a-f]{8,}\b/gi, "#")
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "#")
+    .replace(/\d+(?:[.,:]\d+)*/g, "#");
+
+/** The code line that failed: the first "at" line, or Python's last "File" line. */
+function failingLine(trace: string | null): string {
+  const lines = trace?.split("\n") ?? [];
+  return lines.find((l) => /^\s+at /.test(l)) ?? lines.filter((l) => /^\s+File "/.test(l)).at(-1) ?? "";
+}
+
+/**
+ * Errors with equal fingerprints are shown as one. The failing line is included so
+ * that one vague message from two places in the code stays two errors. Its line
+ * number is ignored, as that changes with every deploy.
+ */
+export const fingerprint = (e: Pick<ErrorEvent, "logGroup" | "severity" | "errorType" | "summary" | "stackTrace">) =>
+  [e.logGroup, e.severity, e.errorType ?? "", generalize(e.summary), generalize(failingLine(e.stackTrace)).trim()].join("\n");
+
+export interface ErrorGroup {
+  key: string;
+  /** Newest first. Never empty. */
+  events: ErrorEvent[];
+}
+
+export function groupEvents(events: ErrorEvent[], sort: Sort): ErrorGroup[] {
+  const groups = new Map<string, ErrorGroup>();
+  for (const event of sortEvents(events, { key: "timestampMs", descending: true })) {
+    const group = groups.get(event.fingerprint);
+    if (group) group.events.push(event);
+    else groups.set(event.fingerprint, { key: event.fingerprint, events: [event] });
+  }
+  // Insertion order is newest first, and sorting keeps that order for equal counts.
+  const all = [...groups.values()];
+  if (sort.key === "count") {
+    return all.sort((a, b) => (a.events.length - b.events.length) * (sort.descending ? -1 : 1));
+  }
+  return sortEvents(all.map((g) => g.events[0]), sort).map((e) => groups.get(e.fingerprint)!);
+}
+
+export function mergeEvents(current: ErrorEvent[], older: ErrorEvent[]): ErrorEvent[] {
+  const seen = new Set(current.map((e) => e.id));
+  return [...current, ...older.filter((e) => !seen.has(e.id))];
+}
+
+const CSV_COLUMNS = [
+  ["Timestamp", (e: ErrorEvent) => new Date(e.timestampMs).toISOString()],
+  ["Severity", (e: ErrorEvent) => e.severity],
+  ["Type", (e: ErrorEvent) => e.errorType ?? ""],
+  ["Account", (e: ErrorEvent) => e.accountId ?? ""],
+  ["Region", (e: ErrorEvent) => e.region],
+  ["Log group", (e: ErrorEvent) => e.logGroup],
+  ["Log stream", (e: ErrorEvent) => e.logStream],
+  ["Request ID", (e: ErrorEvent) => e.requestId ?? ""],
+  ["Message", (e: ErrorEvent) => e.summary],
+  ["Raw event", (e: ErrorEvent) => e.raw],
+] as const;
+
+export function toCsv(events: ErrorEvent[]): string {
+  const cell = (value: string) => {
+    // Log text starting with = + - or @ would run as a formula in a spreadsheet.
+    const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+    return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+  };
+  return [
+    CSV_COLUMNS.map(([name]) => name).join(","),
+    ...events.map((e) => CSV_COLUMNS.map(([, read]) => cell(read(e))).join(",")),
+  ].join("\r\n");
+}
+
+export const errorText = (error: unknown) =>
+  typeof error === "string" ? error : error instanceof Error ? error.message : "Something went wrong.";

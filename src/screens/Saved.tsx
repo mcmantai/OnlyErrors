@@ -1,17 +1,23 @@
 import { useState } from "react";
 import { api } from "../api";
+import { QueryEditor } from "../components/QueryEditor";
+import { Icon } from "../components/Icon";
 import { describeRange, errorText, plural } from "../lib";
-import type { SavedQuery } from "../types";
+import type { Rule, SavedQuery } from "../types";
 
 interface Props {
   queries: SavedQuery[];
   onOpen: (query: SavedQuery) => void;
-  onChange: () => Promise<void>;
+  onChange: () => Promise<unknown>;
+  onEdit: (before: SavedQuery, after: SavedQuery) => Promise<void>;
+  profile: string;
+  rules: Rule[];
   onExplore: () => void;
 }
 
-export function Saved({ queries, onOpen, onChange, onExplore }: Props) {
+export function Saved({ queries, onOpen, onChange, onEdit, profile, rules, onExplore }: Props) {
   const [confirming, setConfirming] = useState<number | null>(null);
+  const [editing, setEditing] = useState<SavedQuery | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const remove = async (id: number) => {
@@ -26,13 +32,12 @@ export function Saved({ queries, onOpen, onChange, onExplore }: Props) {
 
   return (
     <main className="page">
-      <header data-tauri-drag-region><h1>Saved Queries</h1></header>
+      <header><button className="quiet back" onClick={onExplore}><Icon name="chevron" />Back to errors</button><h1>Saved queries</h1></header>
       {error && <div className="notice bad" role="alert"><p>{error}</p></div>}
       {queries.length === 0 ? (
         <div className="empty">
           <h2>Nothing saved yet</h2>
-          <p>Set up a query in Explore, then choose Save query.</p>
-          <button onClick={onExplore}>Go to Explore</button>
+          <p>Choose log groups, then pick Save this query from the bookmark menu.</p>
         </div>
       ) : (
         <ul className="card saved">
@@ -50,12 +55,18 @@ export function Saved({ queries, onOpen, onChange, onExplore }: Props) {
                 {confirming === q.id ? (
                   <><button className="quiet" onClick={() => setConfirming(null)}>Keep</button><button className="danger" onClick={() => void remove(q.id!)}>Delete query</button></>
                 ) : (
-                  <><button className="quiet" onClick={() => setConfirming(q.id)}>Delete</button><button onClick={() => onOpen(q)}>Run</button></>
+                  <><button className="quiet" onClick={() => setConfirming(q.id)}>Delete</button><button className="quiet" onClick={() => setEditing(q)}>Edit</button><button onClick={() => onOpen(q)}>Run</button></>
                 )}
               </div>
             </li>
           ))}
         </ul>
+      )}
+      {editing && (
+        <QueryEditor
+          query={editing} taken={queries.filter((q) => q.id !== editing.id).map((q) => q.name)} profile={profile} rules={rules}
+          onSave={(after) => onEdit(editing, after)} onClose={() => setEditing(null)}
+        />
       )}
     </main>
   );

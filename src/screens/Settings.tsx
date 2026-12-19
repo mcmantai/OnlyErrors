@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { api } from "../api";
 import { RulesEditor } from "../components/RulesEditor";
+import { Icon } from "../components/Icon";
 import { errorText } from "../lib";
 import { Menu } from "../components/Menu";
 import { regionOptions } from "../regions";
 import type { Profile, Settings } from "../types";
 
-export function SettingsScreen({ settings, profiles, onSave }: { settings: Settings; profiles: Profile[]; onSave: (s: Settings) => void }) {
+export function SettingsScreen({ settings, profiles, onSave, onBack }: { onBack: () => void; settings: Settings; profiles: Profile[]; onSave: (s: Settings) => void }) {
   const [draft, setDraft] = useState(settings);
   const [status, setStatus] = useState<{ bad: boolean; text: string } | null>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
@@ -24,7 +25,7 @@ export function SettingsScreen({ settings, profiles, onSave }: { settings: Setti
 
   return (
     <main className="page">
-      <header data-tauri-drag-region><h1>Settings</h1></header>
+      <header><button className="quiet back" onClick={onBack}><Icon name="chevron" />Back to errors</button><h1>Settings</h1></header>
       <section>
         <h2>When OnlyErrors opens</h2>
         <div className="card">

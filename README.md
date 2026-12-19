@@ -10,7 +10,7 @@ A small, read-only desktop app for finding and reading errors in AWS CloudWatch 
 
 It runs on Apple silicon and Intel Macs. It should build on Windows and Linux too, but that is untested.
 
-**Updating:** when a new version is out, the sidebar shows **Update and restart**. Nothing is installed until you click it. OnlyErrors looks for a new version when it opens, and when you choose **Check for updates** in the command palette. Your settings and saved queries are kept. Version 0.3.0 can only open the download page, so replace that one by hand.
+**Updating:** when a new version is out, **Update and restart** appears at the top of the window. Nothing is installed until you click it. OnlyErrors looks for a new version when it opens, and when you choose **Check for updates** in the command palette. Your settings and saved queries are kept. Version 0.3.0 can only open the download page, so replace that one by hand.
 
 ## Build it yourself
 
@@ -29,14 +29,16 @@ The app is created in `src-tauri/target/release/bundle`. To update, run `git pul
 
 Press ⌘K (Ctrl+K elsewhere) for the command palette. It runs any action or saved query, changes the time range, profile or region, and shows the errors in a log group when you type part of its name. To search several log groups at once, press Tab on each one, then Return.
 
+To change a saved query, choose **Manage saved queries** from the bookmark menu, then **Edit**. If you run one and then change the search, the same menu offers to update it.
+
 | Shortcut | Action |
 |---|---|
 | ⌘↩ | Run the query, or stop it |
 | ⌘L | Choose log groups |
 | ⌘F | Search error text |
-| ⌘S | Save query |
+| ⌘S | Save this query |
 | ⌘E | Export as CSV |
-| ⌘1, ⌘2, ⌘, | Explore, Saved Queries, Settings |
+| ⌘1, ⌘2, ⌘, | Errors, saved queries, settings |
 | ⌘G | Switch between grouped errors and every event |
 | ↑ ↓ Esc | Move through the errors, close the details |
 | ← → | Newer or older occurrence of the selected error |

@@ -68,7 +68,7 @@ export function LogGroupPicker({ profile, region, selected, onChange, onLoaded, 
   const label = selected.length === 0 ? "Select log groups" : selected.length === 1 ? selected[0] : plural(selected.length, "log group");
 
   return (
-    <div className="picker" ref={root} onKeyDown={(e) => { if (e.key === "Escape" && open) { setOpen(false); trigger.current?.focus(); } }}>
+    <div className="picker" ref={root} onKeyDown={(e) => { if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}>
       <button type="button" ref={trigger} aria-label={`Log groups: ${label}`} className="segment" id="log-groups" aria-expanded={open} onClick={() => setOpen(!open)} title={selected.join("\n")}>
         <Icon name="logs" /><span className={selected.length ? "value" : "value muted"}>{label}</span><Icon name="chevron" />
       </button>

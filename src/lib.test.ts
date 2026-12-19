@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { clampWidth } from "./components/Divider";
 import { meaning } from "./explain";
-import { fingerprint, groupEvents, nearby, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
+import { fingerprint, groupEvents, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
 import type { ErrorEvent } from "./types";
 
 const event = (over: Partial<ErrorEvent>): ErrorEvent => ({
@@ -93,7 +93,7 @@ test("durations", () => {
 
 test("the panel and the results both stay usable", () => {
   expect(clampWidth(50, 1000)).toBe(50);
-  expect(clampWidth(99, 1000)).toBe(72);
+  expect(clampWidth(99, 1000)).toBe(65);
   expect(clampWidth(1, 1000)).toBe(34);
 });
 
@@ -101,4 +101,19 @@ test("a span names its day once", () => {
   const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 4, 5).getTime();
   expect(span(at(18, 21), at(18, 23))).toBe("12-18 21:04:05 to 23:04:05");
   expect(span(at(17, 21), at(18, 2))).toBe("12-17 21:04:05 to 12-18 02:04:05");
+});
+
+test("times are shown in one short unit", () => {
+  const now = new Date(2026, 11, 18, 12).getTime();
+  const before = (minutes: number) => ago(now - minutes * 60_000, now);
+  expect([0.5, 2, 59, 60, 1439, 1440, 4320].map(before)).toEqual(["now", "2 min", "59 min", "1 hr", "23 hr", "1 day", "3 days"]);
+  expect(before(60 * 24 * 20)).toBe("Nov 28");
+});
+
+test("a saved query counts as changed only when its search differs", () => {
+  const query = { region: "us-east-1", logGroups: ["a", "b"], range: { kind: "relative", minutes: 60 } as const, search: "" };
+  expect(sameSearch(query, { ...query, logGroups: ["b", "a"] })).toBe(true);
+  expect(sameSearch(query, { ...query, search: "x" })).toBe(false);
+  expect(sameSearch(query, { ...query, logGroups: ["a"] })).toBe(false);
+  expect(sameSearch(query, { ...query, range: { kind: "relative", minutes: 15 } })).toBe(false);
 });

@@ -3,7 +3,9 @@ import { useState, type KeyboardEvent, type PointerEvent } from "react";
 /** The panel's share of the space it splits with the results, in percent. */
 export const DEFAULT_WIDTH = 46;
 const MIN_PANEL = 340;
-const MIN_RESULTS = 280;
+/** Includes the gap that holds the divider. */
+const MIN_RESULTS = 350;
+const GAP = 10;
 const STEP = 3;
 
 export function savedWidth(): number {
@@ -28,7 +30,7 @@ export function Divider({ width, onChange }: { width: number; onChange: (percent
   const drag = (e: PointerEvent) => {
     if (!dragging) return;
     const { right, width: total } = area(e.currentTarget);
-    save(clampWidth(((right - e.clientX) / total) * 100, total));
+    save(clampWidth(((right - e.clientX - GAP / 2) / total) * 100, total));
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const by = e.key === "ArrowLeft" ? STEP : e.key === "ArrowRight" ? -STEP : 0;

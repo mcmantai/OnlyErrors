@@ -1,4 +1,4 @@
-import type { ErrorEvent, RequestLine, TimeRange } from "./types";
+import type { ErrorEvent, RequestLine, SavedQuery, TimeRange } from "./types";
 
 export const PRESETS = [
   { minutes: 15, label: "Last 15 minutes" },
@@ -28,6 +28,16 @@ export function span(from: number, to: number): string {
 
 export const shortDay = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
+/** How long ago, in one short unit. Older than a week, the date says more. */
+export function ago(ms: number, now: number): string {
+  const minutes = Math.floor((now - ms) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} hr`;
+  const days = Math.floor(minutes / 1440);
+  return days <= 7 ? (days === 1 ? "1 day" : `${days} days`) : shortDay(ms);
+}
+
 /** The value a datetime-local input expects. */
 export const toInputTime = (ms: number) => formatTime(ms).slice(0, 16).replace(" ", "T");
 
@@ -44,7 +54,14 @@ export function describeRange(range: TimeRange): string {
   return PRESETS.find((p) => p.minutes === range.minutes)?.label ?? `Last ${range.minutes} minutes`;
 }
 
-const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
+type Search = Pick<SavedQuery, "region" | "logGroups" | "range" | "search">;
+
+/** Whether two searches look for the same thing. The order of log groups doesn't matter. */
+export const sameSearch = (a: Search, b: Search) =>
+  a.region === b.region && a.search === b.search && JSON.stringify(resolveRange(a.range, 0)) === JSON.stringify(resolveRange(b.range, 0)) &&
+  a.range.kind === b.range.kind && [...a.logGroups].sort().join("\n") === [...b.logGroups].sort().join("\n");
+
+export const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
 /** Shows a shortcut such as "mod+K" the way this system writes it. */
 export const keys = (shortcut: string) => (isMac ? shortcut.replace("mod+", "⌘") : shortcut.replace("mod+", "Ctrl+")).replace("Enter", "↩");
@@ -54,7 +71,26 @@ export const plural = (n: number, word: string) => `${n.toLocaleString()} ${word
 export type SortKey = "timestampMs" | "count" | "severity" | "logGroup" | "summary" | "logStream";
 export interface Sort { key: SortKey; descending: boolean }
 
+/** Every order the list offers. The first is the default. */
+export const SORTS: (Sort & { label: string })[] = [
+  { key: "timestampMs", descending: true, label: "Newest first" },
+  { key: "timestampMs", descending: false, label: "Oldest first" },
+  { key: "count", descending: true, label: "Most often" },
+  { key: "count", descending: false, label: "Least often" },
+  { key: "severity", descending: true, label: "Most severe" },
+  { key: "severity", descending: false, label: "Least severe" },
+  { key: "summary", descending: false, label: "Error, A to Z" },
+  { key: "summary", descending: true, label: "Error, Z to A" },
+  { key: "logGroup", descending: false, label: "Log group, A to Z" },
+  { key: "logGroup", descending: true, label: "Log group, Z to A" },
+  { key: "logStream", descending: false, label: "Log stream, A to Z" },
+  { key: "logStream", descending: true, label: "Log stream, Z to A" },
+];
+
 const SEVERITY_ORDER = { error: 0, timeout: 1, fatal: 2 };
+
+/** What a row shows, so sorting by it looks right. */
+const shownName = (e: ErrorEvent) => (e.errorType ? `${e.errorType} ${headline(e)}` : headline(e));
 
 export function sortEvents(events: ErrorEvent[], { key, descending }: Sort): ErrorEvent[] {
   const direction = descending ? -1 : 1;
@@ -62,10 +98,18 @@ export function sortEvents(events: ErrorEvent[], { key, descending }: Sort): Err
     const order =
       key === "timestampMs" || key === "count" ? a.timestampMs - b.timestampMs
       : key === "severity" ? SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]
+      : key === "summary" ? shownName(a).localeCompare(shownName(b))
       : a[key].localeCompare(b[key]);
     // Ties always fall back to newest first.
     return order * direction || b.timestampMs - a.timestampMs;
   });
+}
+
+/** The summary without a level tag or the type, which is shown as the name. */
+export function headline({ summary, errorType }: Pick<ErrorEvent, "summary" | "errorType">): string {
+  let text = summary.replace(/^\[?(ERROR|FATAL)\]?:?\s+/, "");
+  if (errorType && text.startsWith(`${errorType}:`)) text = text.slice(errorType.length + 1).trim();
+  return text === errorType ? "" : text;
 }
 
 /** Blanks out the parts of a message that differ each time the same error happens. */

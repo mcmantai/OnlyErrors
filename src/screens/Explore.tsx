@@ -4,11 +4,11 @@ import type { Draft, Results } from "../App";
 import { Icon } from "../components/Icon";
 import { Detail } from "../components/Detail";
 import { Divider, savedWidth } from "../components/Divider";
-import { ErrorTable } from "../components/ErrorTable";
+import { ErrorList } from "../components/ErrorList";
 import { LogGroupPicker } from "../components/LogGroupPicker";
 import { Menu } from "../components/Menu";
 import { CustomRange, RangePicker } from "../components/RangePicker";
-import { describeRange, errorText, groupEvents, keys, plural, sortEvents, toCsv, type Sort } from "../lib";
+import { describeRange, errorText, groupEvents, keys, plural, SORTS, sortEvents, toCsv, type Sort } from "../lib";
 import type { Profile, Rule, SavedQuery, Severity } from "../types";
 
 const ROWS = 200;
@@ -19,6 +19,8 @@ const SEVERITIES: { value: Severity | ""; label: string }[] = [
   { value: "error", label: "Error" },
   { value: "timeout", label: "Timeout" },
 ];
+
+const sortValue = ({ key, descending }: Sort) => `${key} ${descending ? "down" : "up"}`;
 
 /** Things the command palette and shortcuts can ask this screen to do. */
 export type ExploreAction = "pick" | "search" | "save" | "csv" | "json";
@@ -45,7 +47,7 @@ interface Props {
   onActionDone: () => void;
   rules: Rule[];
   savedQueries: SavedQuery[];
-  onSaved: () => Promise<void>;
+  onSaved: () => Promise<SavedQuery[]>;
 }
 
 export function Explore(props: Props) {
@@ -81,6 +83,7 @@ export function Explore(props: Props) {
     () => (grouped ? groupEvents(visible, sort) : visible.map((e) => ({ key: e.id, events: [e] }))),
     [visible, grouped, sort],
   );
+  const shown = useMemo(() => table.slice(0, rows), [table, rows]);
   const row = table.find((r) => r.events.some((e) => e.id === selectedId));
   const selected = row?.events.find((e) => e.id === selectedId);
   const partial = (results?.pending.length ?? 0) > 0;
@@ -89,9 +92,9 @@ export function Explore(props: Props) {
     if (next) setSelectedId(next.id);
   };
 
-  // There is no count to sort by when every event has its own row.
+  // Each view has one order that makes no sense in the other.
   useEffect(() => {
-    if (!grouped) setSort((s) => (s.key === "count" ? { key: "timestampMs", descending: true } : s));
+    setSort((s) => (s.key === (grouped ? "logStream" : "count") ? SORTS[0] : s));
   }, [grouped]);
   const ready = draft.profile !== "" && draft.logGroups.length > 0;
 
@@ -116,7 +119,7 @@ export function Explore(props: Props) {
 
   return (
     <main className="explore">
-      <div className="top" data-tauri-drag-region>
+      <div className="top">
         <form className="searchbar" onSubmit={(e) => { e.preventDefault(); onRun(); }}>
           <LogGroupPicker
             profile={draft.profile} region={draft.region} selected={draft.logGroups} open={picking} setOpen={setPicking}
@@ -139,46 +142,6 @@ export function Explore(props: Props) {
         )}
       </div>
 
-      {(events.length > 0 || running) && (
-        <div className="toolbar">
-          <div className="filters" role="group" aria-label="Severity">
-            {SEVERITIES.map(({ value, label }) => {
-              const count = value ? events.filter((e) => e.severity === value).length : events.length;
-              return (value === "" || count > 0) && (
-                <button key={value} aria-pressed={severity === value} onClick={() => setSeverity(value)}>
-                  {value && <i className={value} />}{label} <b>{count.toLocaleString()}</b>
-                </button>
-              );
-            })}
-          </div>
-          {types.length > 1 && (
-            <Menu
-              label="Error type" className="select type-filter" width={280} value={type} onChange={setType}
-              options={[{ value: "", label: "All types" }, ...types.map((t) => ({ value: t, label: t }))]}
-              filter={types.length > 8 ? "Find a type" : undefined}
-            />
-          )}
-          {running && results && (
-            <span className="progress" role="status">
-              {groupCount > 1 ? `Searched ${groupCount - results.pending.length} of ${groupCount} log groups` : "Searching"}
-            </span>
-          )}
-          <div className="tools">
-            <div className="toggle" role="group" aria-label="View">
-              <button aria-pressed={grouped} onClick={() => onGrouped(true)}>Grouped</button>
-              <button aria-pressed={!grouped} onClick={() => onGrouped(false)}>Every event</button>
-            </div>
-            {visible.length > 0 && (
-              <Menu
-                label="Export" action className="quiet" width={170} value="" onChange={(format) => void exportAs(format)}
-                options={[{ value: "csv", label: "Export as CSV" }, { value: "json", label: "Export as JSON" }]}
-              >Export</Menu>
-            )}
-            <button className="quiet" onClick={() => setSaving(true)}><Icon name="bookmark" />Save query</button>
-          </div>
-        </div>
-      )}
-
       {(error ?? exportError) && <div className="notice bad" role="alert"><p>{error ?? exportError}</p></div>}
 
       {broad && (
@@ -189,19 +152,66 @@ export function Explore(props: Props) {
       )}
 
       <div className={selected ? "split" : "split closed"} style={{ "--detail": `${detailWidth}%` } as CSSProperties}>
-        <div className="results">
-          {visible.length > 0 ? (
-            <>
-              <ErrorTable rows={table.slice(0, rows)} grouped={grouped} partial={partial} selectedKey={row?.key ?? null} onSelect={(r) => setSelectedId(r?.events[0].id ?? null)} onStep={step} sort={sort} onSort={setSort} />
-              <div className="more">
-                {table.length > rows ? <button onClick={() => setRows(rows + ROWS)}>Show more</button>
-                  : running ? <span className="muted">Searching for more…</span>
-                  : results?.pending.length ? <button onClick={onMore}>Load older errors</button>
-                  : <span className="muted">No older errors in this time range</span>}
+        <div className="panel list">
+          {(events.length > 0 || running) && (
+            <div className="list-top">
+              <div className="filters" role="group" aria-label="Severity">
+                {SEVERITIES.map(({ value, label }) => {
+                  const count = value ? events.filter((e) => e.severity === value).length : events.length;
+                  return (value === "" || count > 0) && (
+                    <button key={value} aria-pressed={severity === value} onClick={() => setSeverity(value)}>
+                      {value && <i className={value} />}{label} <b>{count.toLocaleString()}</b>
+                    </button>
+                  );
+                })}
               </div>
-            </>
-          ) : (
-            <Empty {...props} filtered={events.length > 0} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
+              {types.length > 1 && (
+                <Menu
+                  label="Error type" className="select type-filter" width={280} value={type} onChange={setType}
+                  options={[{ value: "", label: "All types" }, ...types.map((t) => ({ value: t, label: t }))]}
+                  filter={types.length > 8 ? "Find a type" : undefined}
+                />
+              )}
+              {running && results && (
+                <span className="progress" role="status">
+                  {groupCount > 1 ? `Searched ${groupCount - results.pending.length} of ${groupCount} log groups` : "Searching"}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="results">
+            {visible.length > 0 ? (
+              <>
+                <ErrorList rows={shown} grouped={grouped} partial={partial} selectedKey={row?.key ?? null} onSelect={(r) => setSelectedId(r?.events[0].id ?? null)} onStep={step} />
+                <div className="more">
+                  {table.length > rows ? <button onClick={() => setRows(rows + ROWS)}>Show more</button>
+                    : running ? <span className="muted">Searching for more…</span>
+                    : results?.pending.length ? <button onClick={onMore}>Load older errors</button>
+                    : <span className="muted">No older errors in this time range</span>}
+                </div>
+              </>
+            ) : (
+              <Empty {...props} filtered={events.length > 0} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
+            )}
+          </div>
+          {(events.length > 0 || running) && (
+            <div className="list-foot">
+              <div className="toggle" role="group" aria-label="View">
+                <button aria-pressed={grouped} onClick={() => onGrouped(true)}>Grouped</button>
+                <button aria-pressed={!grouped} onClick={() => onGrouped(false)}>Every event</button>
+              </div>
+              <Menu
+                label="Sort" className="quiet" width={200} value={sortValue(sort)}
+                onChange={(value) => setSort(SORTS.find((s) => sortValue(s) === value)!)}
+                options={SORTS.filter((s) => s.key !== (grouped ? "logStream" : "count")).map((s) => ({ value: sortValue(s), label: s.label }))}
+              ><Icon name="sort" /><span className="value">{SORTS.find((s) => sortValue(s) === sortValue(sort))!.label}</span></Menu>
+              {visible.length > 0 && (
+                <Menu
+                  label="Export" action className="quiet export" width={170} value="" onChange={(format) => void exportAs(format)}
+                  options={[{ value: "csv", label: "Export as CSV" }, { value: "json", label: "Export as JSON" }]}
+                ><Icon name="download" />Export</Menu>
+              )}
+            </div>
           )}
         </div>
         {selected && <Divider width={detailWidth} onChange={setDetailWidth} />}
@@ -269,7 +279,7 @@ function Empty({ profiles, draft, results, running, broad, error, onMore, filter
 }
 
 function SaveDialog({ draft, rules, savedQueries, onSaved, setDraft, onClose }: Props & { onClose: () => void }) {
-  const [name, setName] = useState(draft.saved?.name ?? "");
+  const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const existing = savedQueries.find((q) => q.name.toLowerCase() === name.trim().toLowerCase());
 
@@ -280,8 +290,9 @@ function SaveDialog({ draft, rules, savedQueries, onSaved, setDraft, onClose }: 
     };
     try {
       await api.saveQuery(query);
-      await onSaved();
-      if (draft.saved) setDraft((d) => ({ ...d, saved: query }));
+      const all = await onSaved();
+      const saved = all.find((q) => q.name === query.name);
+      if (draft.saved && saved) setDraft((d) => ({ ...d, saved }));
       onClose();
     } catch (e) {
       setError(errorText(e));

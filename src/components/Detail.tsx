@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useRequestLogs } from "../context";
 import { meaning } from "../explain";
-import { formatTime, span } from "../lib";
+import { formatTime, headline, span } from "../lib";
 import type { ErrorEvent, QueryRequest } from "../types";
 import { Request, StateMachines } from "./Context";
 import { Copy } from "./Copy";
@@ -44,13 +44,6 @@ function Section({ title, action, open = true, children }: { title: string; acti
   );
 }
 
-/** The summary without a level tag or the type, which is already the heading. */
-function headline({ summary, errorType }: ErrorEvent): string {
-  let text = summary.replace(/^\[?(ERROR|FATAL)\]?:?\s+/, "");
-  if (errorType && text.startsWith(`${errorType}:`)) text = text.slice(errorType.length + 1).trim();
-  return text === errorType ? "" : text;
-}
-
 interface Props {
   /** The search that found the error. */
   request: QueryRequest;
@@ -86,28 +79,32 @@ export function Detail({ request, event, events, partial, onStep, onClose }: Pro
     ["Account", event.accountId],
   ];
   return (
-    <aside className="detail" aria-label="Error details">
+    <aside className={`detail ${event.severity}`} aria-label="Error details">
       <header>
         <span className={`severity ${event.severity}`}>{event.severity}</span>
         <Copy text={event.raw} label="Copy error" />
         <button className="quiet square" onClick={onClose} aria-label="Close details"><Icon name="close" /></button>
       </header>
-      {events.length > 1 && (
-        <div className="occurrences">
-          <p>
-            <strong>{events.length.toLocaleString()}{partial && "+"} times</strong>
-            <span>{span(events.at(-1)!.timestampMs, events[0].timestampMs)}</span>
-          </p>
-          <div className="stepper">
-            <button className="quiet square newer" disabled={index === 0} onClick={() => onStep(-1)} aria-label="Newer occurrence" title="Newer (←)"><Icon name="chevron" /></button>
-            <span className="position" aria-live="polite">{(index + 1).toLocaleString()} of {events.length.toLocaleString()}</span>
-            <button className="quiet square older" disabled={index === events.length - 1} onClick={() => onStep(1)} aria-label="Older occurrence" title="Older (→)"><Icon name="chevron" /></button>
-          </div>
-        </div>
-      )}
-      <div className="detail-body">
+      <div className="hero">
         <h2>{event.errorType ?? headline(event)}</h2>
         {event.errorType && <p className="headline">{headline(event)}</p>}
+        <div className="occurrences">
+          {events.length > 1 ? (
+            <>
+              <p>
+                <strong>{events.length.toLocaleString()}{partial && "+"} times</strong>
+                <span>{span(events.at(-1)!.timestampMs, events[0].timestampMs)}</span>
+              </p>
+              <div className="stepper">
+                <button className="quiet square newer" disabled={index === 0} onClick={() => onStep(-1)} aria-label="Newer occurrence" title="Newer (←)"><Icon name="chevron" /></button>
+                <span className="position" aria-live="polite">{(index + 1).toLocaleString()} of {events.length.toLocaleString()}</span>
+                <button className="quiet square older" disabled={index === events.length - 1} onClick={() => onStep(1)} aria-label="Older occurrence" title="Older (→)"><Icon name="chevron" /></button>
+              </div>
+            </>
+          ) : <p><span>{formatTime(event.timestampMs).slice(0, 19)}</span></p>}
+        </div>
+      </div>
+      <div className="detail-body">
         {means && <p className="meaning">{means}</p>}
         {event.stackTrace && (
           <Section title="Stack trace" action={<Copy text={event.stackTrace} label="Copy stack trace" />}><Trace text={event.stackTrace} /></Section>

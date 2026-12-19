@@ -19,10 +19,12 @@ interface Props {
   filter?: string;
   /** For menus of actions, which have no current choice to tick. */
   action?: boolean;
+  /** Shows only the children, with the label as a tooltip. */
+  iconOnly?: boolean;
 }
 
 /** A dropdown that always stays inside the window, unlike a native select. */
-export function Menu({ label, options, value, onChange, children, className = "select", width = 220, filter, action }: Props) {
+export function Menu({ label, options, value, onChange, children, className = "select", width = 220, filter, action, iconOnly }: Props) {
   const [place, setPlace] = useState<CSSProperties | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
@@ -56,11 +58,11 @@ export function Menu({ label, options, value, onChange, children, className = "s
     <>
       <button
         type="button" ref={trigger} className={className} aria-haspopup="listbox" aria-expanded={place !== null}
-        aria-label={action ? label : `${label}: ${current}`} onClick={open}
+        title={iconOnly ? label : undefined} aria-label={action ? label : `${label}: ${current}`} onClick={open}
         onKeyDown={(e) => { if (e.key === "ArrowDown") { e.preventDefault(); open(); } }}
       >
         {children ?? <span className="value">{current}</span>}
-        <Icon name="chevron" />
+        {!iconOnly && <Icon name="chevron" />}
       </button>
       {place && createPortal(
         <>

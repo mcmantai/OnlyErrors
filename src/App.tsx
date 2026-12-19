@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { version } from "../package.json";
 import { api, isDemo } from "./api";
-import { DEFAULT_RANGE, errorText, fingerprint, keys, mergeEvents, PRESETS, resolveRange } from "./lib";
+import { DEFAULT_RANGE, describeRange, errorText, fingerprint, isMac, keys, mergeEvents, PRESETS, resolveRange, sameSearch } from "./lib";
 import { Menu } from "./components/Menu";
 import { Palette, type Command } from "./components/Palette";
 import { Icon } from "./components/Icon";
@@ -33,12 +33,7 @@ const PARALLEL = 3;
 /** Errors to collect from one log group before waiting for "Load older errors". */
 const PER_GROUP = 1000;
 
-const SCREENS = [
-  { name: "Explore", icon: "search" },
-  { name: "Saved Queries", icon: "bookmark" },
-  { name: "Settings", icon: "settings" },
-] as const;
-type Screen = (typeof SCREENS)[number]["name"];
+type Screen = "Explore" | "Saved Queries" | "Settings";
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("Explore");
@@ -66,7 +61,11 @@ export default function App() {
   const [startupError, setStartupError] = useState<string | null>(null);
   const latestRun = useRef(0);
 
-  const refreshSaved = useCallback(async () => setSavedQueries(await api.savedQueries()), []);
+  const refreshSaved = useCallback(async () => {
+    const queries = await api.savedQueries();
+    setSavedQueries(queries);
+    return queries;
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -221,6 +220,38 @@ export default function App() {
     setGrouped(next);
   };
 
+  // Looked up again, as it may have been edited or deleted since it was opened.
+  const inUse = savedQueries.find((q) => q.id === draft.saved?.id);
+  const changed = inUse && draft.logGroups.length > 0 && !sameSearch(draft, inUse) ? inUse : null;
+
+  const editSaved = async (before: SavedQuery, after: SavedQuery) => {
+    await api.saveQuery(after);
+    await refreshSaved();
+    // The search bar follows the edit, unless it holds changes of its own.
+    setDraft((d) => (d.saved?.id !== after.id ? d : {
+      ...d, saved: after,
+      ...(sameSearch(d, before) ? { region: after.region, logGroups: after.logGroups, range: after.range, search: after.search } : {}),
+    }));
+  };
+  const updateSaved = async (query: SavedQuery) => {
+    const after = { ...query, region: draft.region, logGroups: draft.logGroups, range: draft.range, search: draft.search };
+    try {
+      await editSaved(query, after);
+      setUpdateNote(`Updated "${query.name}"`);
+    } catch (e) {
+      setUpdateNote(`Couldn't update "${query.name}". ${errorText(e)}`);
+    }
+  };
+  const saveLabel = inUse ? "Save as new query" : "Save this query";
+
+  const pickSaved = (value: string) => {
+    if (value === "update" && changed) return void updateSaved(changed);
+    if (value === "save") return explore("save");
+    if (value === "manage") return setScreen("Saved Queries");
+    const query = savedQueries.find((q) => String(q.id) === value);
+    if (query) openSaved(query);
+  };
+
   const explore = (next: ExploreAction) => {
     setScreen("Explore");
     setAction(next);
@@ -238,15 +269,16 @@ export default function App() {
       : { value: "run", label: "Run query", keys: "mod+Enter", run: () => (ready ? go(draft) : explore("pick")) },
     { value: "pick", label: "Choose log groups", keys: "mod+L", run: () => explore("pick") },
     { value: "search", label: "Search error text", keys: "mod+F", run: () => explore("search") },
-    ...(draft.logGroups.length > 0 ? [{ value: "save", label: "Save query", keys: "mod+S", run: () => explore("save") }] : []),
+    ...(draft.logGroups.length > 0 ? [{ value: "save", label: saveLabel, keys: "mod+S", run: () => explore("save") }] : []),
+    ...(changed ? [{ value: "update-query", label: `Update "${changed.name}"`, run: () => void updateSaved(changed) }] : []),
     ...(screen === "Explore" && results?.events.length ? [
       { value: "group", label: grouped ? "Show every event" : "Group repeated errors", keys: "mod+G", run: () => changeGrouped(!grouped) },
       { value: "csv", label: "Export as CSV", keys: "mod+E", run: () => explore("csv") },
       { value: "json", label: "Export as JSON", run: () => explore("json") },
     ] : []),
-    { value: "explore", label: "Go to Explore", keys: "mod+1", run: () => setScreen("Explore") },
-    { value: "saved", label: "Go to Saved Queries", keys: "mod+2", run: () => setScreen("Saved Queries") },
-    { value: "settings", label: "Go to Settings", keys: "mod+,", run: () => setScreen("Settings") },
+    { value: "explore", label: "Go to errors", keys: "mod+1", run: () => setScreen("Explore") },
+    { value: "saved", label: "Go to saved queries", keys: "mod+2", run: () => setScreen("Saved Queries") },
+    { value: "settings", label: "Go to settings", keys: "mod+,", run: () => setScreen("Settings") },
     ...(updating === null ? [{ value: "update", label: "Check for updates", run: () => void checkNow() }] : []),
   ].map((a) => ({ ...a, group: "Actions", shortcut: "keys" in a && a.keys ? keys(a.keys) : undefined }));
 
@@ -275,7 +307,7 @@ export default function App() {
 
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
   onShortcut.current = (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || !settings || document.querySelector("dialog[open]")) return;
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || !settings || document.querySelector("dialog[open], .editor")) return;
     const key = e.key.toLowerCase();
     if (key === "k") {
       e.preventDefault();
@@ -297,43 +329,50 @@ export default function App() {
   if (!settings) return null;
 
   return (
-    <div className="app">
-      <nav className="sidebar" aria-label="Main" data-tauri-drag-region>
+    <div className={isMac ? "app mac" : "app"}>
+      <header className="topbar" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>Only<span>Errors</span> <small>({version})</small></div>
         <div className="account">
           <Menu
-            label="Profile" className="account-row" width={260} value={draft.profile} onChange={(profile) => changeAccount({ profile })}
+            label="Profile" className="account-part" width={260} value={draft.profile} onChange={(profile) => changeAccount({ profile })}
             options={profiles.map((p) => ({ value: p.name, label: p.name, detail: p.region ?? undefined }))}
             filter={profiles.length > 8 ? "Find a profile" : undefined}
           >
             <Icon name="user" /><span className="value">{draft.profile || "No profiles"}</span>
           </Menu>
           <Menu
-            label="Region" className="account-row" width={300} value={draft.region} onChange={(region) => changeAccount({ region })}
+            label="Region" className="account-part" width={300} value={draft.region} onChange={(region) => changeAccount({ region })}
             options={regionOptions(draft.region)} filter="Find a region"
           >
-            <Icon name="globe" /><span className="value">{regionName(draft.region)}<small>{draft.region}</small></span>
+            <Icon name="globe" /><span className="value">{regionName(draft.region)} <small>{draft.region}</small></span>
           </Menu>
         </div>
-        {SCREENS.map(({ name, icon }) => (
-          <button key={name} className="nav-item" aria-current={screen === name ? "page" : undefined} onClick={() => setScreen(name)}><Icon name={icon} />{name}</button>
-        ))}
-        <div className="sidebar-foot">
+        {isDemo && <span className="demo">Demo data</span>}
+        <nav aria-label="Main">
           {update && (
-            <button className="update" disabled={updating !== null} onClick={runUpdate}>
+            <button className="update" disabled={updating !== null} onClick={runUpdate} title={updateFailed ? "The update failed" : `Version ${update} is ready`}>
               <Icon name="download" />
-              <span>
-                {updating === null ? (updateFailed ? "Download from GitHub" : "Update and restart")
-                  : updating < 100 ? `Downloading ${updating}%` : "Installing…"}
-                <small>{updateFailed ? "Update failed" : `Version ${update}`}</small>
-              </span>
+              {updating === null ? (updateFailed ? "Download from GitHub" : "Update and restart")
+                : updating < 100 ? `Downloading ${updating}%` : "Installing…"}
             </button>
           )}
-          <p className="update-note" role="status">{updateNote}</p>
-          {isDemo && <p className="demo">Demo data</p>}
-          <button onClick={() => setPalette(true)}><Icon name="command" />Commands<kbd>{keys("mod+K")}</kbd></button>
-        </div>
-      </nav>
+          <Menu
+            label="Saved queries" action iconOnly className={screen === "Saved Queries" ? "nav on" : "nav"} width={300} value="" onChange={pickSaved}
+            options={[
+              ...(changed ? [{ value: "update", label: `Update "${changed.name}"` }] : []),
+              ...(draft.logGroups.length > 0 ? [{ value: "save", label: saveLabel, shortcut: keys("mod+S") }] : []),
+              { value: "manage", label: "Manage saved queries", shortcut: keys("mod+2") },
+              ...savedQueries.map((q) => ({ value: String(q.id), group: "Run", label: q.name, detail: describeRange(q.range) })),
+            ]}
+            filter={savedQueries.length > 8 ? "Find a saved query" : undefined}
+          >
+            <Icon name="bookmark" />
+          </Menu>
+          <button className={palette ? "nav on" : "nav"} aria-label="Commands" aria-haspopup="dialog" title={`All commands (${keys("mod+K")})`} onClick={() => setPalette(true)}><Icon name="menu" /></button>
+          <button className={screen === "Settings" ? "nav on" : "nav"} aria-label="Settings" title={`Settings (${keys("mod+,")})`} aria-current={screen === "Settings" ? "page" : undefined} onClick={() => setScreen(screen === "Settings" ? "Explore" : "Settings")}><Icon name="settings" /></button>
+        </nav>
+        <p className="update-note" role="status">{updateNote}</p>
+      </header>
       {screen === "Explore" && (
         <Explore
           profiles={profiles} draft={draft} setDraft={setDraft} onOpenSaved={openSaved}
@@ -346,8 +385,8 @@ export default function App() {
           onSaved={refreshSaved}
         />
       )}
-      {screen === "Saved Queries" && <Saved queries={savedQueries} onOpen={openSaved} onChange={refreshSaved} onExplore={() => setScreen("Explore")} />}
-      {screen === "Settings" && <SettingsScreen settings={settings} profiles={profiles} onSave={setSettings} />}
+      {screen === "Saved Queries" && <Saved queries={savedQueries} onOpen={openSaved} onChange={refreshSaved} onEdit={editSaved} profile={draft.profile} rules={settings.rules} onExplore={() => setScreen("Explore")} />}
+      {screen === "Settings" && <SettingsScreen onBack={() => setScreen("Explore")} settings={settings} profiles={profiles} onSave={setSettings} />}
       {palette && <Palette commands={commands()} onClose={() => setPalette(false)} onSearch={(logGroups) => go({ ...draft, logGroups, saved: null })} />}
     </div>
   );

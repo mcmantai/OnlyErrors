@@ -6,12 +6,13 @@ import { Menu } from "./Menu";
 interface Props {
   range: TimeRange;
   onChange: (range: TimeRange) => void;
+  className?: string;
 }
 
-export function RangePicker({ range, onChange }: Props) {
+export function RangePicker({ range, onChange, className = "segment time" }: Props) {
   return (
     <Menu
-      label="Time range" className="segment time" width={200}
+      label="Time range" className={className} width={200}
       options={[...PRESETS.map((p) => ({ value: String(p.minutes), label: p.label })), { value: "custom", label: "Custom range" }]}
       value={range.kind === "relative" ? String(range.minutes) : "custom"}
       onChange={(value) => onChange(value === "custom" ? { kind: "absolute", ...resolveRange(range) } : { kind: "relative", minutes: Number(value) })}

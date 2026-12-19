@@ -18,12 +18,12 @@
         "minWidth": 1000,
         "minHeight": 600,
         "theme": "Dark",
-        "backgroundColor": "#18191c",
+        "backgroundColor": "#0e1322",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": {
           "x": 18,
-          "y": 24
+          "y": 26
         }
       }
     ],

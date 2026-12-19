@@ -58,6 +58,8 @@ export default function App() {
   /** Percentage downloaded, once the user starts the update. */
   const [updating, setUpdating] = useState<number | null>(null);
   const [updateFailed, setUpdateFailed] = useState(false);
+  /** The answer to a check the user asked for. */
+  const [updateNote, setUpdateNote] = useState("");
   const [palette, setPalette] = useState(false);
   const [action, setAction] = useState<ExploreAction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,9 +86,27 @@ export default function App() {
   useEffect(() => {
     if (!checkUpdates) return setUpdate(null);
     let current = true;
+    // Being offline is not worth mentioning unless the user asked.
     api.checkForUpdate().then((found) => current && setUpdate(found), () => {});
     return () => { current = false; };
   }, [checkUpdates]);
+
+  const checkNow = async () => {
+    setUpdateNote("Checking for updates…");
+    try {
+      const found = await api.checkForUpdate();
+      setUpdate(found);
+      setUpdateFailed(false);
+      setUpdateNote(found ? "" : `You're on the latest version (${version})`);
+    } catch {
+      setUpdateNote("Couldn't reach GitHub to check for updates");
+    }
+  };
+  useEffect(() => {
+    if (!updateNote || updateNote.endsWith("…")) return;
+    const timer = setTimeout(() => setUpdateNote(""), 8000);
+    return () => clearTimeout(timer);
+  }, [updateNote]);
 
   const runUpdate = async () => {
     setError(null);
@@ -227,6 +247,7 @@ export default function App() {
     { value: "explore", label: "Go to Explore", keys: "mod+1", run: () => setScreen("Explore") },
     { value: "saved", label: "Go to Saved Queries", keys: "mod+2", run: () => setScreen("Saved Queries") },
     { value: "settings", label: "Go to Settings", keys: "mod+,", run: () => setScreen("Settings") },
+    ...(updating === null ? [{ value: "update", label: "Check for updates", run: () => void checkNow() }] : []),
   ].map((a) => ({ ...a, group: "Actions", shortcut: "keys" in a && a.keys ? keys(a.keys) : undefined }));
 
   const commands = (): Command[] => [
@@ -308,6 +329,7 @@ export default function App() {
               </span>
             </button>
           )}
+          <p className="update-note" role="status">{updateNote}</p>
           {isDemo && <p className="demo">Demo data</p>}
           <button onClick={() => setPalette(true)}><Icon name="command" />Commands<kbd>{keys("mod+K")}</kbd></button>
         </div>

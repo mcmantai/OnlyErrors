@@ -17,20 +17,17 @@ const DOWNLOADS: &str = "https://github.com/mcmantai/OnlyErrors/releases/latest"
 #[derive(Default)]
 pub struct Found(Mutex<Option<Update>>);
 
-/// The newer version's number, if there is one. Being offline is not worth
-/// telling the user about.
+/// The newer version's number, if there is one.
 #[tauri::command]
-pub async fn check_for_update(app: AppHandle, found: State<'_, Found>) -> Result<Option<String>, ()> {
+pub async fn check_for_update(app: AppHandle, found: State<'_, Found>) -> Result<Option<String>, String> {
     let updater = app
         .updater_builder()
         .timeout(Duration::from_secs(10))
         // Ends a download that stalls. The limit above covers only the check.
         .configure_client(|client| client.read_timeout(Duration::from_secs(30)))
-        .build();
-    let update = match updater {
-        Ok(updater) => updater.check().await.ok().flatten(),
-        Err(_) => None,
-    };
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
     let version = update.as_ref().map(|u| u.version.clone());
     *found.0.lock().unwrap_or_else(|e| e.into_inner()) = update;
     Ok(version)

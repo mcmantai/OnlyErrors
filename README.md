@@ -10,7 +10,7 @@ A small, read-only desktop app for finding and reading errors in AWS CloudWatch 
 
 It runs on Apple silicon and Intel Macs. It should build on Windows and Linux too, but that is untested.
 
-**Updating:** when a new version is out, the sidebar shows **Update and restart**. Nothing is installed until you click it. Your settings and saved queries are kept. Version 0.3.0 can only open the download page, so replace that one by hand.
+**Updating:** when a new version is out, the sidebar shows **Update and restart**. Nothing is installed until you click it. OnlyErrors looks for a new version when it opens, and when you choose **Check for updates** in the command palette. Your settings and saved queries are kept. Version 0.3.0 can only open the download page, so replace that one by hand.
 
 ## Build it yourself
 
@@ -77,7 +77,7 @@ Settings and saved queries, in a local SQLite file. Credentials and log contents
 
 ## Network use
 
-OnlyErrors talks to AWS, and to GitHub once each time it opens, to ask for the latest version number. If you choose to update, it downloads the new version from GitHub and refuses it unless it was signed with the project's key. These requests contain no logs, AWS details or personal information. You can turn the check off in Settings.
+OnlyErrors talks to AWS, and to GitHub once each time it opens and whenever you choose **Check for updates**, to ask for the latest version number. If you choose to update, it downloads the new version from GitHub and refuses it unless it was signed with the project's key. These requests contain no logs, AWS details or personal information. You can turn the automatic check off in Settings.
 
 ## Development
 

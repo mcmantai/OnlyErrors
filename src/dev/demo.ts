@@ -73,7 +73,12 @@ export async function demo(command: string, args: Record<string, any>): Promise<
       return;
     }
     case "delete_saved_query": saved = saved.filter((q) => q.id !== args.id); return;
-    case "check_for_update": return "9.9.9";
+    case "check_for_update": {
+      // Set to "" for no update, or "offline" for a failed check.
+      const found = localStorage.getItem("demoUpdate") ?? "9.9.9";
+      if (found === "offline") throw "offline";
+      return found || null;
+    }
     case "install_update":
       for (let percent = 5; percent <= 100; percent += 5) {
         await new Promise((done) => setTimeout(done, 100));

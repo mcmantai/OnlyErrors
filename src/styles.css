@@ -99,6 +99,8 @@ input.switch:checked::after { translate: 12px; }
 .sidebar .sidebar-foot .update:disabled { opacity: 1; }
 .sidebar-foot .update small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .sidebar .sidebar-foot .update .icon { color: inherit; }
+.update-note { padding: 0 10px 10px; color: var(--soft); font-size: 12px; line-height: 1.4; }
+.update-note:empty { display: none; }
 .sidebar-foot kbd { margin-left: auto; }
 .demo { padding: 0 10px 8px; color: var(--muted); font-size: 12px; }
 .startup { max-width: 60ch; padding: 64px; }

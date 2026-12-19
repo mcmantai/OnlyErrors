@@ -45,5 +45,13 @@
     "macOS": {
       "signingIdentity": "-"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA2ODk3Qjk3OTIwRUYxOEYKUldTUDhRNlNsM3VKQmtZSmpwbU5HeWdGNENwYkgvNlREMzRNbytrdVcrZGNVWEZ4LzF2aUM1Q0sK",
+      "endpoints": [
+        "https://github.com/mcmantai/OnlyErrors/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

@@ -1,5 +1,8 @@
-# Push a tag such as v0.3.0 to build the Mac app and attach it to a draft
+# Push a tag such as v0.4.0 to build the Mac app and attach it to a draft
 # release. Nobody is told about a version until you publish the draft.
+#
+# Installed copies read latest.json from the newest published release, and only
+# accept an update signed with the TAURI_SIGNING_PRIVATE_KEY secret.
 name: Release
 
 on:
@@ -24,10 +27,20 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
+      - name: Build the app and the signed update
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: >
+          npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
+          --config '{"bundle":{"createUpdaterArtifacts":true}}'
+      - name: Describe the update for installed copies
+        run: node .github/latest.mjs src-tauri/target/universal-apple-darwin/release/bundle/macos
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "OnlyErrors ${GITHUB_REF_NAME#v}"
           src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          src-tauri/target/universal-apple-darwin/release/bundle/macos/OnlyErrors.app.tar.gz
+          src-tauri/target/universal-apple-darwin/release/bundle/macos/latest.json

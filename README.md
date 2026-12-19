@@ -10,7 +10,7 @@ A small, read-only desktop app for finding and reading errors in AWS CloudWatch 
 
 It runs on Apple silicon and Intel Macs. It should build on Windows and Linux too, but that is untested.
 
-**Updating:** the sidebar shows a link when a new version is out. Download it and replace the old app. Your settings and saved queries are kept.
+**Updating:** when a new version is out, the sidebar shows **Update and restart**. Nothing is installed until you click it. Your settings and saved queries are kept. Version 0.3.0 can only open the download page, so replace that one by hand.
 
 ## Build it yourself
 
@@ -77,7 +77,7 @@ Settings and saved queries, in a local SQLite file. Credentials and log contents
 
 ## Network use
 
-OnlyErrors talks to AWS, and to GitHub once each time it opens, to ask for the latest version number. The GitHub request contains no logs, AWS details or personal information. You can turn it off in Settings.
+OnlyErrors talks to AWS, and to GitHub once each time it opens, to ask for the latest version number. If you choose to update, it downloads the new version from GitHub and refuses it unless it was signed with the project's key. These requests contain no logs, AWS details or personal information. You can turn the check off in Settings.
 
 ## Development
 
@@ -90,9 +90,11 @@ npm run build && cargo test --manifest-path src-tauri/Cargo.toml
 
 To release a version:
 
-1. Change `version` in `package.json`, run `npm install`, and commit.
-2. Tag the commit and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-3. GitHub builds the app and creates a draft release. Try the download, then publish the draft. Running copies of OnlyErrors will then show the new version.
+1. Change `version` in `package.json` and `src-tauri/Cargo.toml`, run `npm install` and the tests, and commit.
+2. Tag the commit and push the tag: `git tag v0.4.0 && git push origin v0.4.0`.
+3. GitHub builds and signs the app, and creates a draft release. Try the download, then publish the draft. OnlyErrors offers the new version the next time it is opened.
+
+Updates are signed with the `TAURI_SIGNING_PRIVATE_KEY` repository secret. In a fork, create your own key with `npm run tauri signer generate`, and change `pubkey` and the GitHub addresses.
 
 ## License
 

@@ -74,6 +74,12 @@ export async function demo(command: string, args: Record<string, any>): Promise<
     }
     case "delete_saved_query": saved = saved.filter((q) => q.id !== args.id); return;
     case "check_for_update": return "9.9.9";
+    case "install_update":
+      for (let percent = 5; percent <= 100; percent += 5) {
+        await new Promise((done) => setTimeout(done, 100));
+        (args.onProgress as (percent: number) => void)(percent);
+      }
+      throw "Couldn't install the update, so nothing was changed. Download it from GitHub instead. (demo data)";
     case "open_downloads": console.info("open downloads"); return;
     case "export_file": console.info(args.name, args.contents.length); return true;
   }

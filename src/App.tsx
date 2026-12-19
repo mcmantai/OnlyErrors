@@ -55,6 +55,9 @@ export default function App() {
   const [groupNames, setGroupNames] = useState<string[]>([]);
   const [grouped, setGrouped] = useState(() => localStorage.getItem("grouped") !== "no");
   const [update, setUpdate] = useState<string | null>(null);
+  /** Percentage downloaded, once the user starts the update. */
+  const [updating, setUpdating] = useState<number | null>(null);
+  const [updateFailed, setUpdateFailed] = useState(false);
   const [palette, setPalette] = useState(false);
   const [action, setAction] = useState<ExploreAction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +87,20 @@ export default function App() {
     api.checkForUpdate().then((found) => current && setUpdate(found), () => {});
     return () => { current = false; };
   }, [checkUpdates]);
+
+  const runUpdate = async () => {
+    setError(null);
+    try {
+      // If installing failed once, send the user to the download page instead.
+      if (updateFailed) return await api.openDownloads();
+      setUpdating(0);
+      await api.installUpdate(setUpdating);
+    } catch (e) {
+      setUpdateFailed(true);
+      setUpdating(null);
+      setError(errorText(e));
+    }
+  };
 
   /** Anything already found stays, and the search can be continued later. */
   const stop = () => {
@@ -282,8 +299,13 @@ export default function App() {
         ))}
         <div className="sidebar-foot">
           {update && (
-            <button className="update" onClick={() => api.openDownloads().catch((e) => setError(errorText(e)))}>
-              <Icon name="download" />Version {update} is available
+            <button className="update" disabled={updating !== null} onClick={runUpdate}>
+              <Icon name="download" />
+              <span>
+                {updating === null ? (updateFailed ? "Download from GitHub" : "Update and restart")
+                  : updating < 100 ? `Downloading ${updating}%` : "Installing…"}
+                <small>{updateFailed ? "Update failed" : `Version ${update}`}</small>
+              </span>
             </button>
           )}
           {isDemo && <p className="demo">Demo data</p>}

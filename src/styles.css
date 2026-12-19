@@ -94,7 +94,10 @@ input.switch:checked::after { translate: 12px; }
 .sidebar :is(.nav-item, .sidebar-foot button)[aria-current] .icon { color: var(--blue); }
 .sidebar-foot { margin-top: auto; }
 .sidebar-foot button { width: 100%; }
-.sidebar .sidebar-foot .update { margin-bottom: 6px; color: var(--blue); font-size: 12px; }
+.sidebar .sidebar-foot .update { height: 46px; margin-bottom: 8px; background: var(--fill); color: var(--blue); line-height: 1.35; text-align: left; font-variant-numeric: tabular-nums; }
+.sidebar .sidebar-foot .update:hover { background: var(--fill-hover); }
+.sidebar .sidebar-foot .update:disabled { opacity: 1; }
+.sidebar-foot .update small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .sidebar .sidebar-foot .update .icon { color: inherit; }
 .sidebar-foot kbd { margin-left: auto; }
 .demo { padding: 0 10px 8px; color: var(--muted); font-size: 12px; }

@@ -1,49 +1,69 @@
-//! Looks for a newer release on GitHub. This is the app's only request to
-//! anything other than AWS, and it sends nothing but the app's name.
+//! Looks for a newer release on GitHub and installs it when the user asks. This
+//! is the app's only contact with anything other than AWS, and it sends no logs,
+//! AWS details or personal information.
+//!
+//! The address and the public key are in `tauri.conf.json`. An update that was not
+//! signed with the matching private key is refused.
 
-use serde::Deserialize;
+use std::sync::Mutex;
 use std::time::Duration;
+use tauri::{ipc::Channel, AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
-const LATEST: &str = "https://api.github.com/repos/mcmantai/OnlyErrors/releases/latest";
-pub const DOWNLOADS: &str = "https://github.com/mcmantai/OnlyErrors/releases/latest";
+const DOWNLOADS: &str = "https://github.com/mcmantai/OnlyErrors/releases/latest";
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-}
+/// The update found by the last check.
+#[derive(Default)]
+pub struct Found(Mutex<Option<Update>>);
 
-fn parse(version: &str) -> Option<[u64; 3]> {
-    let mut parts = version.trim_start_matches('v').split('.').map(|p| p.parse().ok());
-    let parsed = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(parsed)
-}
-
-/// Returns the release's version if it is newer than this one.
-fn newer(tag: &str, current: &str) -> Option<String> {
-    (parse(tag)? > parse(current)?).then(|| tag.trim_start_matches('v').to_string())
-}
-
-/// Being offline, or having no releases yet, is not worth telling the user about.
-pub async fn check(current: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .user_agent("OnlyErrors")
+/// The newer version's number, if there is one. Being offline is not worth
+/// telling the user about.
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle, found: State<'_, Found>) -> Result<Option<String>, ()> {
+    let updater = app
+        .updater_builder()
         .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?;
-    let response = client.get(LATEST).send().await.ok()?.error_for_status().ok()?;
-    newer(&response.json::<Release>().await.ok()?.tag_name, current)
+        // Ends a download that stalls. The limit above covers only the check.
+        .configure_client(|client| client.read_timeout(Duration::from_secs(30)))
+        .build();
+    let update = match updater {
+        Ok(updater) => updater.check().await.ok().flatten(),
+        Err(_) => None,
+    };
+    let version = update.as_ref().map(|u| u.version.clone());
+    *found.0.lock().unwrap_or_else(|e| e.into_inner()) = update;
+    Ok(version)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Downloads and installs the update, then restarts. Reports whole percentages.
+/// Returns only if it fails, and then the current version is still in place.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, found: State<'_, Found>, progress: Channel<u64>) -> Result<(), String> {
+    let update = found.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let update = update.ok_or("There is no update to install.")?;
+    let (mut received, mut shown) = (0, 0);
+    update
+        .download_and_install(
+            |chunk, total| {
+                received += chunk as u64;
+                let percent = total.filter(|t| *t > 0).map_or(0, |t| (received * 100 / t).min(100));
+                if percent > shown {
+                    shown = percent;
+                    let _ = progress.send(percent);
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("Couldn't install the update, so nothing was changed. Download it from GitHub instead. ({e})"))?;
+    app.restart()
+}
 
-    #[test]
-    fn offers_only_newer_versions() {
-        assert_eq!(newer("v0.10.0", "0.9.9").as_deref(), Some("0.10.0"));
-        assert_eq!(newer("1.0.0", "0.9.9").as_deref(), Some("1.0.0"));
-        for tag in ["v0.9.9", "v0.9.8", "v1.0.0-beta", "nightly", "", "v1", "1.2.3.4"] {
-            assert_eq!(newer(tag, "0.9.9"), None, "{tag}");
-        }
-    }
+/// Opens the download page in the browser. The address is fixed.
+#[tauri::command]
+pub fn open_downloads(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(DOWNLOADS, None::<&str>)
+        .map_err(|_| format!("Couldn't open your browser. Go to {DOWNLOADS}"))
 }

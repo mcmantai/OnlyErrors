@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   Profile, Pending, QueryRequest, Rule, SavedQuery, SearchStep, Settings,
 } from "./types";
@@ -28,6 +28,13 @@ export const api = {
   saveQuery: (query: SavedQuery) => call<void>("save_query", { query }),
   deleteQuery: (id: number) => call<void>("delete_saved_query", { id }),
   checkForUpdate: () => call<string | null>("check_for_update"),
+  /** Restarts the app when it works, so it only ever returns by failing. */
+  installUpdate: (onProgress: (percent: number) => void) => {
+    if (import.meta.env.DEV && isDemo) return call<void>("install_update", { onProgress });
+    const progress = new Channel<number>();
+    progress.onmessage = onProgress;
+    return call<void>("install_update", { progress });
+  },
   openDownloads: () => call<void>("open_downloads"),
   exportFile: (name: string, contents: string) => call<boolean>("export_file", { name, contents }),
 };

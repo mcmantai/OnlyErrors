@@ -124,7 +124,7 @@ pub fn error_type(message: &str, json: Option<&Value>) -> Option<String> {
 }
 
 /// What a JSON log line says, without its other fields.
-fn json_message(json: &Value) -> Option<String> {
+pub fn json_message(json: &Value) -> Option<String> {
     let text = ["errorMessage", "message", "msg", "error", "err"]
         .iter()
         .find_map(|k| lookup(json, &[k], 2).and_then(Value::as_str))?;

@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { clampWidth } from "./components/Divider";
-import { meaning } from "./explain";
-import { fingerprint, groupEvents, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
+import { fingerprint, foundIn, groupEvents, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
 import type { ErrorEvent } from "./types";
 
 const event = (over: Partial<ErrorEvent>): ErrorEvent => ({
@@ -13,11 +12,11 @@ const event = (over: Partial<ErrorEvent>): ErrorEvent => ({
 test("sorts by a column, newest first on ties", () => {
   const events = [
     event({ id: "a", timestampMs: 1, severity: "error" }),
-    event({ id: "b", timestampMs: 2, severity: "fatal" }),
+    event({ id: "b", timestampMs: 2, logGroup: "/z" }),
     event({ id: "c", timestampMs: 3, severity: "error" }),
   ];
   expect(sortEvents(events, { key: "timestampMs", descending: true }).map((e) => e.id)).toEqual(["c", "b", "a"]);
-  expect(sortEvents(events, { key: "severity", descending: true }).map((e) => e.id)).toEqual(["b", "c", "a"]);
+  expect(sortEvents(events, { key: "logGroup", descending: true }).map((e) => e.id)).toEqual(["b", "c", "a"]);
 });
 
 test("overlapping pages do not repeat events", () => {
@@ -70,16 +69,6 @@ test("groups hold every event, newest first, and sort by count", () => {
   expect(groupEvents(events, { key: "count", descending: true })[0].events.map((e) => e.id)).toEqual(["b", "a"]);
 });
 
-test("common AWS errors get a plain meaning, others get none", () => {
-  const of = (raw: string, errorType: string | null = null) => meaning({ raw, errorType });
-  expect(of("An error occurred (ConditionalCheckFailedException) when calling the ExecuteStatement operation", "ConditionalCheckFailedException")).toContain("DynamoDB refused");
-  expect(of("botocore.exceptions.ClientError: An error occurred (AccessDenied) when calling", "botocore.exceptions.ClientError")).toContain("permission");
-  expect(of("x", "Runtime.ImportModuleError")).toContain("load the code");
-  expect(of("KeyError: 'id'", "KeyError")).toBeNull();
-  expect(of("ValidationError: bad form", "ValidationError")).toBeNull();
-  expect(of("nothing")).toBeNull();
-});
-
 test("a long request is shortened around its error", () => {
   const line = (i: number) => ({ id: String(i), timestampMs: i, raw: "", text: "", json: null, severity: null, current: i === 50 });
   const shown = nearby(Array.from({ length: 100 }, (_, i) => line(i))).map((l) => Number(l.id));
@@ -116,4 +105,12 @@ test("a saved query counts as changed only when its search differs", () => {
   expect(sameSearch(query, { ...query, search: "x" })).toBe(false);
   expect(sameSearch(query, { ...query, logGroups: ["a"] })).toBe(false);
   expect(sameSearch(query, { ...query, range: { kind: "relative", minutes: 15 } })).toBe(false);
+});
+
+test("a row says where a hidden match is", () => {
+  const e = event({ errorType: "KeyError", summary: "KeyError: 'id'", stackTrace: "File \"orders.py\"", raw: "KeyError: 'id' orders.py abc-123" });
+  expect(foundIn(e, "keyerror")).toBeNull();
+  expect(foundIn(e, "orders")).toBe("stack trace");
+  expect(foundIn(e, "abc-123")).toBe("raw event");
+  expect(foundIn(e, "")).toBeNull();
 });

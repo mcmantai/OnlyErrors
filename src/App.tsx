@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { version } from "../package.json";
 import { api, isDemo } from "./api";
 import { DEFAULT_RANGE, describeRange, errorText, fingerprint, isMac, keys, mergeEvents, PRESETS, resolveRange, sameSearch } from "./lib";
+import { loadLogGroups } from "./logGroups";
 import { Menu } from "./components/Menu";
 import { Palette, type Command } from "./components/Palette";
 import { Icon } from "./components/Icon";
@@ -9,7 +10,7 @@ import { regionName, regionOptions } from "./regions";
 import { Explore, type ExploreAction } from "./screens/Explore";
 import { Saved } from "./screens/Saved";
 import { SettingsScreen } from "./screens/Settings";
-import type { ErrorEvent, Pending, Profile, QueryRequest, SavedQuery, Settings, TimeRange } from "./types";
+import type { ErrorEvent, LogGroups, Pending, Profile, QueryRequest, SavedQuery, Settings, TimeRange } from "./types";
 
 export interface Draft {
   profile: string;
@@ -47,7 +48,8 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [broad, setBroad] = useState<QueryRequest | null>(null);
   const [accountId, setAccountId] = useState<string | null>(null);
-  const [groupNames, setGroupNames] = useState<string[]>([]);
+  /** Every log group in one account and region, for the command palette. */
+  const [groups, setGroups] = useState<(LogGroups & { account: string }) | null>(null);
   const [grouped, setGrouped] = useState(() => localStorage.getItem("grouped") !== "no");
   const [update, setUpdate] = useState<string | null>(null);
   /** Percentage downloaded, once the user starts the update. */
@@ -137,7 +139,6 @@ export default function App() {
 
   const changeAccount = (change: { profile?: string; region?: string }) => {
     clearResults();
-    setGroupNames([]);
     if (change.profile) setAccountId(null);
     const ownRegion = change.profile && profiles.find((p) => p.name === change.profile)?.region;
     setDraft((d) => ({ ...d, ...(ownRegion ? { region: ownRegion } : {}), ...change, logGroups: [], saved: null }));
@@ -204,16 +205,25 @@ export default function App() {
       profile: draft.profile, region: query.region, logGroups: query.logGroups,
       range: query.range, search: query.search, saved: query,
     };
-    if (query.region !== draft.region) setGroupNames([]);
     setDraft(next);
     setScreen("Explore");
     void run(next);
   };
 
-  const onLoaded = useCallback((names: string[], account: string | null) => {
-    setGroupNames(names);
-    if (account) setAccountId(account);
-  }, []);
+  const account = `${draft.profile} ${draft.region}`;
+  const onLoaded = useCallback((found: LogGroups) => {
+    setGroups({ ...found, account });
+    if (found.accountId) setAccountId(found.accountId);
+  }, [account]);
+  const listed = groups?.account === account ? groups : null;
+  // The log group menu does this too, but only while it is on screen.
+  useEffect(() => {
+    if (!draft.profile || !draft.region || listed) return;
+    let current = true;
+    // The menu reports what went wrong. Opening the palette tries again.
+    loadLogGroups(draft.profile, draft.region).then((found) => current && onLoaded(found), () => {});
+    return () => { current = false; };
+  }, [draft.profile, draft.region, listed, palette, onLoaded]);
 
   const changeGrouped = (next: boolean) => {
     localStorage.setItem("grouped", next ? "yes" : "no");
@@ -282,6 +292,12 @@ export default function App() {
     ...(updating === null ? [{ value: "update", label: "Check for updates", run: () => void checkNow() }] : []),
   ].map((a) => ({ ...a, group: "Actions", shortcut: "keys" in a && a.keys ? keys(a.keys) : undefined }));
 
+  const groupCommand = (name: string): Command => ({
+    value: `group ${name}`, group: "Show errors in", label: name, hidden: true, tickable: true, logGroup: name,
+    run: () => go({ ...draft, logGroups: [name], saved: null }),
+  });
+  const findGroups = async (text: string) => (await loadLogGroups(draft.profile, draft.region, text)).names.map(groupCommand);
+
   const commands = (): Command[] => [
     ...actions,
     ...savedQueries.map((q) => ({ value: `saved ${q.id}`, group: "Run a saved query", label: q.name, run: () => openSaved(q) })),
@@ -293,10 +309,7 @@ export default function App() {
         else setDraft(next);
       },
     })),
-    ...groupNames.map((name) => ({
-      value: `group ${name}`, group: "Show errors in", label: name, hidden: true, tickable: true, logGroup: name,
-      run: () => go({ ...draft, logGroups: [name], saved: null }),
-    })),
+    ...(listed?.names ?? []).map(groupCommand),
     ...profiles.filter((p) => p.name !== draft.profile).map((p) => ({
       value: `profile ${p.name}`, group: "Switch profile", label: p.name, hidden: true, run: () => changeAccount({ profile: p.name }),
     })),
@@ -331,7 +344,14 @@ export default function App() {
   return (
     <div className={isMac ? "app mac" : "app"}>
       <header className="topbar" data-tauri-drag-region>
-        <div className="brand" data-tauri-drag-region>Only<span>Errors</span> <small>({version})</small></div>
+        <div className="brand" data-tauri-drag-region>
+          <svg viewBox="2 8 96 88" width="22" height="20" aria-hidden="true">
+            <path className="legs" d="M27 45 10 34M27 62H6M30 77 14 90M73 45 90 34M73 62H94M70 77 86 90" />
+            <path className="head" d="M31 31a19 19 0 0 1 38 0Z" />
+            <path className="body" d="M27 38h46v27a23 27 0 0 1-46 0Z" />
+          </svg>
+          <span>Only<b>Errors</b></span> <small>({version})</small>
+        </div>
         <div className="account">
           <Menu
             label="Profile" className="account-part" width={260} value={draft.profile} onChange={(profile) => changeAccount({ profile })}
@@ -387,7 +407,7 @@ export default function App() {
       )}
       {screen === "Saved Queries" && <Saved queries={savedQueries} onOpen={openSaved} onChange={refreshSaved} onEdit={editSaved} profile={draft.profile} rules={settings.rules} onExplore={() => setScreen("Explore")} />}
       {screen === "Settings" && <SettingsScreen onBack={() => setScreen("Explore")} settings={settings} profiles={profiles} onSave={setSettings} />}
-      {palette && <Palette commands={commands()} onClose={() => setPalette(false)} onSearch={(logGroups) => go({ ...draft, logGroups, saved: null })} />}
+      {palette && <Palette commands={commands()} findGroups={listed?.truncated ? findGroups : undefined} onClose={() => setPalette(false)} onSearch={(logGroups) => go({ ...draft, logGroups, saved: null })} />}
     </div>
   );
 }

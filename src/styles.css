@@ -79,9 +79,13 @@ input.switch:checked::after { translate: 12px; }
 .topbar { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 10px 0 16px; }
 /* Room for the window buttons, which macOS draws over the page. */
 .mac .topbar { padding-left: 92px; }
-.brand { flex: none; font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
-.brand span { color: var(--red); }
-.brand small { margin-left: 2px; color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.brand { display: flex; flex: none; align-items: center; gap: 8px; color: #b9c8fa; font-size: 16px; font-weight: 600; letter-spacing: -.02em; }
+.brand > * { pointer-events: none; }
+.brand b { color: var(--red); font-weight: 700; }
+.brand .legs { fill: none; stroke: var(--blue); stroke-width: 8; stroke-linecap: round; }
+.brand .head { fill: currentColor; }
+.brand .body { fill: var(--red); }
+.brand small { margin-left: -2px; color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .account { display: flex; min-width: 0; overflow: hidden; border-radius: 8px; background: var(--raised); }
 .account-part { justify-content: flex-start; min-width: 72px; height: 30px; padding: 0 8px 0 10px; border-radius: 0; background: none; }
 .account-part:is(:hover, [aria-expanded="true"]) { background: var(--fill); }
@@ -181,6 +185,10 @@ li:first-child > .group { padding-top: 4px; }
 .toggle button[aria-pressed="true"] { background: var(--line-strong); color: var(--text); }
 .type-filter { max-width: 190px; }
 .progress { margin-left: auto; padding-right: 6px; color: var(--muted); }
+.bar { flex: none; height: 2px; margin-bottom: -2px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--blue); transition: width .3s; }
+.bar.unknown i { width: 30%; animation: sweep 1.3s ease-in-out infinite alternate; }
+.narrowed { padding: 0 18px 10px; color: var(--muted); }
 
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 14px; border-radius: 10px; background: var(--raised); overflow-wrap: anywhere; user-select: text; }
 .notice.bad { background: var(--red-wash); }
@@ -197,37 +205,56 @@ li:first-child > .group { padding-top: 4px; }
 .error { --tone: var(--red); --wash: var(--red-wash); }
 .fatal { --tone: var(--red); --wash: var(--red-wash); }
 .timeout { --tone: var(--amber); --wash: var(--amber-wash); }
+.found { flex: none; color: var(--muted); font-size: 12px; font-weight: 400; }
+/* The header and every row share these, so they line up. */
+.columns, .errors li { display: grid; grid-template: "tile what where when count" auto / 34px minmax(0, 1fr) 28% 84px 58px; align-items: center; column-gap: 12px; padding: 0 12px 0 10px; }
+.columns.every, .errors.every li { grid-template: "tile what where when" auto / 34px minmax(0, 1fr) 28% 112px; }
+.columns { position: sticky; z-index: 2; top: 0; margin: 0 8px 4px; background: var(--raised); box-shadow: 0 1px var(--line), -8px 0 var(--raised), 8px 0 var(--raised); }
+.columns button { justify-content: flex-start; gap: 2px; min-width: 0; height: 30px; padding: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 12px; }
+.columns button:hover { background: none; color: var(--text); }
+.columns button.on { color: var(--text); }
+.columns :is(.when, .count) { justify-content: flex-end; }
+.arrow { display: flex; margin-right: -3px; }
+.arrow.up { rotate: 180deg; }
 .errors { padding: 0 8px; outline: 0; }
-.errors li { display: grid; grid-template: "tile what time count" auto "tile where time count" auto / 34px minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px; padding: 9px 12px 9px 10px; border-radius: 10px; animation: appear .16s ease-out; }
+.errors li { position: relative; min-height: 56px; scroll-margin: 40px 0 8px; border-radius: 10px; animation: appear .16s ease-out; }
 .errors li + li { margin-top: 2px; }
-.errors li:hover { background: var(--fill); }
-.errors li[aria-selected="true"] { background: var(--selected); }
+.errors:not(.loading) li:hover { background: #222a47; }
+.errors:not(.loading) li[aria-selected="true"] { background: var(--selected); }
 .errors:focus-visible li[aria-selected="true"], .errors:focus-visible:not(:has([aria-selected="true"])) li:first-child { outline: 2px solid var(--blue); outline-offset: -2px; }
 .tile { grid-area: tile; display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; background: var(--wash); color: var(--tone); }
 .fatal .tile { background: var(--red); color: var(--on-blue); }
 .what { grid-area: what; min-width: 0; }
-.what > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.what :is(strong, .message) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .what strong { font-size: 14px; font-weight: 600; }
-.message { color: var(--soft); font: 12px/1.6 var(--mono); }
-.where { grid-area: where; display: flex; gap: 10px; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.stream { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.errors time { grid-area: time; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.errors time small { display: block; font-size: 12px; text-align: right; }
-.errors.every time { text-align: right; }
-.count { grid-area: count; min-width: 34px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
-.count.many { color: var(--text); font-size: 14px; font-weight: 600; }
+.line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.message { min-width: 0; color: var(--soft); font: 12px/1.6 var(--mono); }
+.row-action { grid-area: what; justify-self: end; height: 28px; padding: 0 10px; background: #33406d; font-size: 12px; opacity: 0; pointer-events: none; }
+.row-action:hover:not(:disabled) { background: #40508a; }
+.errors li:hover .row-action, .row-action:focus-visible, .errors:focus-visible li[aria-selected="true"] .row-action { opacity: 1; pointer-events: auto; }
+.where { grid-area: where; min-width: 0; color: var(--muted); white-space: nowrap; }
+.when { grid-area: when; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.count { grid-area: count; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.count.many { color: var(--text); font-weight: 600; }
 .path { display: flex; min-width: 0; }
 .path span { overflow: hidden; text-overflow: ellipsis; }
 .path span:first-child { flex: 0 1000 auto; }
 .path span:last-child { flex: 0 1 auto; color: var(--soft); }
-/* With the panel closed there is room for the log group beside the message. */
-@container (min-width: 760px) {
-  .errors li { grid-template: "tile what where time count" auto / 34px minmax(0, 1fr) 30% 64px minmax(44px, auto); }
-  .errors.every li { grid-template: "tile what where time" auto / 34px minmax(0, 1fr) 30% 76px; }
-  .where { flex-direction: column; gap: 0; }
-  .errors time { text-align: right; }
+.loading li { animation: pulse 1s ease-in-out infinite alternate; }
+.loading .tile { background: var(--fill); }
+.loading i { display: block; height: 9px; border-radius: 5px; background: var(--fill); }
+.loading .what { display: grid; gap: 8px; }
+.loading .where i { width: 60%; }
+/* Beside the open panel, the log group gives way to the message. */
+@container (max-width: 619px) {
+  .columns, .errors li { grid-template: "tile what when count" auto / 34px minmax(0, 1fr) 72px 52px; column-gap: 10px; }
+  .columns.every, .errors.every li { grid-template: "tile what when" auto / 34px minmax(0, 1fr) 106px; }
+  .where { display: none; }
 }
+@media (prefers-reduced-motion: reduce) { .loading li, .bar.unknown i { animation: none; } }
 .severity { display: inline-flex; align-items: center; gap: 8px; color: var(--tone); font-weight: 600; text-transform: capitalize; }
+@keyframes sweep { to { translate: 234%; } }
+@keyframes pulse { to { opacity: .45; } }
 @keyframes appear { from { opacity: 0; } }
 @keyframes slide-in { from { opacity: 0; transform: translateX(12px); } }
 .more { padding: 16px 20px 20px; text-align: center; }
@@ -272,7 +299,6 @@ pre { margin-top: 4px; padding: 14px 16px; border-radius: 10px; background: var(
 .json-key { color: var(--blue); }
 .json-string { color: #b5d6a4; }
 .json-literal { color: var(--amber); }
-.meaning { margin-top: 10px; color: var(--muted); }
 .context { margin-top: 26px; }
 .context > h3, .context > header { margin-bottom: 6px; }
 .context > header, .machine header, .context-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

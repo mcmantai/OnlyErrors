@@ -1,6 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#14181f"/>
-  <rect x="240" y="310" width="544" height="56" rx="28" fill="#343c49"/>
-  <rect x="240" y="450" width="544" height="124" rx="40" fill="#ff5c5c"/>
-  <rect x="240" y="658" width="544" height="56" rx="28" fill="#343c49"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35447f"/><stop offset="1" stop-color="#121a33"/></linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9bfff" stop-opacity=".5"/><stop offset=".6" stop-color="#a9bfff" stop-opacity=".08"/></linearGradient>
+    <linearGradient id="coral" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff9aa1"/><stop offset="1" stop-color="#ff6f7a"/></linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#night)"/>
+  <rect x="70" y="70" width="884" height="884" rx="194" fill="none" stroke="url(#edge)" stroke-width="12"/>
+  <g transform="translate(247 236) scale(5.3)">
+    <path d="M27 45 10 34M27 62H6M30 77 14 90M73 45 90 34M73 62H94M70 77 86 90" fill="none" stroke="#86a9ff" stroke-width="8" stroke-linecap="round"/>
+    <path d="M31 31a19 19 0 0 1 38 0Z" fill="#b9c8fa"/>
+    <path d="M27 38h46v27a23 27 0 0 1-46 0Z" fill="url(#coral)"/>
+  </g>
 </svg>

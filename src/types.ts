@@ -34,6 +34,13 @@ export interface SavedQuery {
   rules: Rule[];
 }
 
+export interface LogGroups {
+  names: string[];
+  accountId: string | null;
+  /** There are more than AWS was asked to list. */
+  truncated: boolean;
+}
+
 export interface ErrorEvent {
   id: string;
   timestampMs: number;

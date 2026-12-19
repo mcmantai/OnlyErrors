@@ -21,6 +21,7 @@ interface Props {
   filter?: string;
   /** Narrows the options itself instead of matching on their text. */
   search?: (text: string) => Option[];
+  onText?: (text: string) => void;
   empty?: ReactNode;
   /** With onTick, Tab or the checkbox ticks an option and the list stays open. */
   ticked?: string[];
@@ -34,7 +35,7 @@ export const matches = (option: Option, text: string) => {
 };
 
 /** A keyboard-driven list, shared by the dropdowns and the command palette. */
-export function Picklist({ label, options, selected, onPick, onClose, filter, search, empty, ticked = [], onTick, footer }: Props) {
+export function Picklist({ label, options, selected, onPick, onClose, filter, search, onText, empty, ticked = [], onTick, footer }: Props) {
   const [text, setText] = useState("");
   const shown = search ? search(text) : options.filter((o) => matches(o, text));
   const [active, setActive] = useState(() => Math.max(0, options.findIndex((o) => o.value === selected)));
@@ -79,7 +80,7 @@ export function Picklist({ label, options, selected, onPick, onClose, filter, se
         <input
           type="search" role="combobox" aria-expanded aria-controls={id} aria-activedescendant={shown[active] && `${id}-${active}`}
           aria-label={filter} placeholder={filter} value={text} spellCheck={false}
-          onChange={(e) => { setText(e.target.value); setActive(0); list.current?.scrollTo(0, 0); }}
+          onChange={(e) => { setText(e.target.value); onText?.(e.target.value); setActive(0); list.current?.scrollTo(0, 0); }}
         />
       )}
       <ul role="listbox" id={id} aria-label={label} aria-multiselectable={onTick && true} ref={list} onMouseDown={(e) => e.preventDefault()}>

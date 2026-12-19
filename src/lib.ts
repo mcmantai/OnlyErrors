@@ -68,26 +68,10 @@ export const keys = (shortcut: string) => (isMac ? shortcut.replace("mod+", "⌘
 
 export const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-export type SortKey = "timestampMs" | "count" | "severity" | "logGroup" | "summary" | "logStream";
+export type SortKey = "timestampMs" | "count" | "logGroup" | "summary";
 export interface Sort { key: SortKey; descending: boolean }
 
-/** Every order the list offers. The first is the default. */
-export const SORTS: (Sort & { label: string })[] = [
-  { key: "timestampMs", descending: true, label: "Newest first" },
-  { key: "timestampMs", descending: false, label: "Oldest first" },
-  { key: "count", descending: true, label: "Most often" },
-  { key: "count", descending: false, label: "Least often" },
-  { key: "severity", descending: true, label: "Most severe" },
-  { key: "severity", descending: false, label: "Least severe" },
-  { key: "summary", descending: false, label: "Error, A to Z" },
-  { key: "summary", descending: true, label: "Error, Z to A" },
-  { key: "logGroup", descending: false, label: "Log group, A to Z" },
-  { key: "logGroup", descending: true, label: "Log group, Z to A" },
-  { key: "logStream", descending: false, label: "Log stream, A to Z" },
-  { key: "logStream", descending: true, label: "Log stream, Z to A" },
-];
-
-const SEVERITY_ORDER = { error: 0, timeout: 1, fatal: 2 };
+export const NEWEST_FIRST: Sort = { key: "timestampMs", descending: true };
 
 /** What a row shows, so sorting by it looks right. */
 const shownName = (e: ErrorEvent) => (e.errorType ? `${e.errorType} ${headline(e)}` : headline(e));
@@ -97,7 +81,6 @@ export function sortEvents(events: ErrorEvent[], { key, descending }: Sort): Err
   return [...events].sort((a, b) => {
     const order =
       key === "timestampMs" || key === "count" ? a.timestampMs - b.timestampMs
-      : key === "severity" ? SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]
       : key === "summary" ? shownName(a).localeCompare(shownName(b))
       : a[key].localeCompare(b[key]);
     // Ties always fall back to newest first.
@@ -110,6 +93,16 @@ export function headline({ summary, errorType }: Pick<ErrorEvent, "summary" | "e
   let text = summary.replace(/^\[?(ERROR|FATAL)\]?:?\s+/, "");
   if (errorType && text.startsWith(`${errorType}:`)) text = text.slice(errorType.length + 1).trim();
   return text === errorType ? "" : text;
+}
+
+/** The form search text is compared in, here and in the backend. */
+export const needleOf = (search: string) => search.trim().toLowerCase();
+
+/** Where a match is, when it isn't in the part of the error a row shows. */
+export function foundIn(e: ErrorEvent, needle: string): string | null {
+  const has = (text: string | null) => text !== null && text.toLowerCase().includes(needle);
+  if (!needle || has(e.errorType) || has(headline(e))) return null;
+  return has(e.stackTrace) ? "stack trace" : has(e.json) ? "JSON" : "raw event";
 }
 
 /** Blanks out the parts of a message that differ each time the same error happens. */
@@ -142,7 +135,7 @@ export interface ErrorGroup {
 
 export function groupEvents(events: ErrorEvent[], sort: Sort): ErrorGroup[] {
   const groups = new Map<string, ErrorGroup>();
-  for (const event of sortEvents(events, { key: "timestampMs", descending: true })) {
+  for (const event of sortEvents(events, NEWEST_FIRST)) {
     const group = groups.get(event.fingerprint);
     if (group) group.events.push(event);
     else groups.set(event.fingerprint, { key: event.fingerprint, events: [event] });

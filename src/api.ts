@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type {
-  LinesRequest, Machines, Profile, Pending, QueryRequest, RequestLogs, Rule, SavedQuery, SearchStep, Settings,
+  LinesRequest, LogGroups, Machines, Profile, Pending, QueryRequest, RequestLogs, Rule, SavedQuery, SearchStep, Settings,
 } from "./types";
 
 /** True in a plain browser during development, where demo data stands in for AWS. */
@@ -17,7 +17,7 @@ async function call<T>(command: string, args: Record<string, unknown> = {}): Pro
 export const api = {
   profiles: () => call<Profile[]>("list_profiles"),
   logGroups: (profile: string, region: string, pattern?: string) =>
-    call<{ names: string[]; accountId: string | null; truncated: boolean }>("list_log_groups", { profile, region, pattern }),
+    call<LogGroups>("list_log_groups", { profile, region, pattern }),
   search: ({ logGroups: _, ...request }: QueryRequest, { logGroup, token }: Pending) =>
     call<SearchStep>("search", { request: { ...request, logGroup, token } }),
   requestLogs: (request: LinesRequest) => call<RequestLogs>("request_logs", { request }),

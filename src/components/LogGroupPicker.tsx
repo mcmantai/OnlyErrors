@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
 import { Icon } from "./Icon";
 import { errorText, MAX_LOG_GROUPS, plural } from "../lib";
+import { loadLogGroups } from "../logGroups";
+import type { LogGroups } from "../types";
 
 interface Props {
   profile: string;
   region: string;
   selected: string[];
   onChange: (groups: string[]) => void;
-  onLoaded: (names: string[], accountId: string | null) => void;
+  /** Called with the full list, never one narrowed by the filter. */
+  onLoaded?: (found: LogGroups) => void;
   open: boolean;
   setOpen: (open: boolean) => void;
 }
@@ -24,7 +26,7 @@ export function LogGroupPicker({ profile, region, selected, onChange, onLoaded, 
   const trigger = useRef<HTMLButtonElement>(null);
 
   // AWS only does the searching when there are too many groups to list at once.
-  const serverFilter = truncated || (names.length === 0 && filter) ? filter.trim() : "";
+  const serverFilter = truncated ? filter.trim() : "";
 
   useEffect(() => {
     setFilter("");
@@ -39,10 +41,10 @@ export function LogGroupPicker({ profile, region, selected, onChange, onLoaded, 
     setError(null);
     const timer = setTimeout(async () => {
       try {
-        const found = await api.logGroups(profile, region, serverFilter || undefined);
+        const found = await loadLogGroups(profile, region, serverFilter || undefined);
         if (!current) return;
         setNames(found.names);
-        onLoaded(found.names, found.accountId);
+        if (!serverFilter) onLoaded?.(found);
         // Stay in server search until the filter is cleared.
         setTruncated(found.truncated || serverFilter !== "");
       } catch (e) {

@@ -4,6 +4,7 @@
 //! rules, so only candidates leave AWS. Each candidate is then classified here,
 //! where the log level and "0 errors" style phrases can be taken into account.
 
+use crate::parse::json_message;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -227,6 +228,11 @@ fn text_level(message: &str) -> Option<Level> {
     parse_level(word.as_str())
 }
 
+/// CloudWatch's embedded metric format: numbers for graphs, written as a log line.
+fn is_metric(json: &Value) -> bool {
+    json.get("_aws").and_then(|aws| aws.get("CloudWatchMetrics")).is_some_and(Value::is_array)
+}
+
 impl Detector {
     pub fn new(rules: &[Rule]) -> Result<Self, String> {
         let mut compiled = Vec::new();
@@ -255,6 +261,14 @@ impl Detector {
 
     /// Returns the severity if this event is an error, or `None` if it is noise.
     pub fn classify(&self, message: &str, json: Option<&Value>) -> Option<Severity> {
+        let level = json.and_then(json_level).or_else(|| text_level(message));
+        // A metric's name often has "error" in it, so only what the line says counts.
+        // One logged as an error, or with a traceback, is read like any other line.
+        let said = match json {
+            Some(json) if is_metric(json) && !matches!(level, Some(Level::Loud(_))) && !STRONG.is_match(message) => Some(json_message(json)?),
+            _ => None,
+        };
+        let message = said.as_deref().unwrap_or(message);
         let cleaned = NEGATED.replace_all(message, " ");
         let matched = self
             .rules
@@ -263,7 +277,6 @@ impl Detector {
             .map(|(_, severity)| *severity)
             .max_by_key(|s| *s as u8)?;
 
-        let level = json.and_then(json_level).or_else(|| text_level(message));
         match level {
             Some(Level::Quiet) if !STRONG.is_match(message) => None,
             Some(Level::Loud(Severity::Fatal)) => Some(Severity::Fatal),
@@ -361,6 +374,20 @@ mod tests {
         ] {
             assert_eq!(classify(message), None, "{message}");
         }
+    }
+
+    #[test]
+    fn metrics_are_not_errors_unless_they_report_one() {
+        let metric = |more: &str| {
+            format!(r#"{{"_aws":{{"Timestamp":1,"CloudWatchMetrics":[{{"Namespace":"App","Dimensions":[["Service"]],"Metrics":[{{"Name":"Error","Unit":"Count"}},{{"Name":"ValidationException"}}]}}]}},"Service":"App","Error":1,"ValidationException":2{more}}}"#)
+        };
+        for more in ["", r#","errorType":"ValueError""#, r#","message":"request finished""#, r#","level":"INFO","message":"error: retried""#] {
+            assert_eq!(classify(&metric(more)), None, "{more}");
+        }
+        for more in [r#","message":"Error: could not save""#, r#","level":"ERROR","message":"could not save""#, r#","trace":"Traceback (most recent call last):""#] {
+            assert_eq!(classify(&metric(more)), Some(Severity::Error), "{more}");
+        }
+        assert_eq!(classify(r#"{"_aws":"none","error":"Error: boom"}"#), Some(Severity::Error));
     }
 
     #[test]

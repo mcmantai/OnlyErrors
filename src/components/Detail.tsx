@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useRequestLogs } from "../context";
-import { meaning } from "../explain";
 import { formatTime, headline, span } from "../lib";
 import type { ErrorEvent, QueryRequest } from "../types";
 import { Request, StateMachines } from "./Context";
@@ -68,7 +67,6 @@ function LambdaContext({ request, event, onRequestId }: { request: QueryRequest;
 export function Detail({ request, event, events, partial, onStep, onClose }: Props) {
   const index = events.indexOf(event);
   const [foundId, setFoundId] = useState<string | null>(null);
-  const means = meaning(event);
   const facts: [string, string | null][] = [
     ["Time", formatTime(event.timestampMs)],
     ["Function", event.lambdaFunction],
@@ -105,7 +103,6 @@ export function Detail({ request, event, events, partial, onStep, onClose }: Pro
         </div>
       </div>
       <div className="detail-body">
-        {means && <p className="meaning">{means}</p>}
         {event.stackTrace && (
           <Section title="Stack trace" action={<Copy text={event.stackTrace} label="Copy stack trace" />}><Trace text={event.stackTrace} /></Section>
         )}

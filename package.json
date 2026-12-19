@@ -1,7 +1,7 @@
 {
   "name": "only-errors",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "MIT",
   "repository": "github:mcmantai/OnlyErrors",
   "type": "module",

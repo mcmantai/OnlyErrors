@@ -75,7 +75,7 @@ export function QueryEditor({ query, taken, profile, rules, onSave, onClose }: P
         <span>Log groups</span>
         <LogGroupPicker
           profile={profile} region={draft.region} selected={draft.logGroups} open={picking} setOpen={setPicking}
-          onLoaded={() => {}} onChange={(logGroups) => change({ logGroups })}
+          onChange={(logGroups) => change({ logGroups })}
         />
         <span>Time range</span>
         <RangePicker className="select" range={draft.range} onChange={(range) => change({ range })} />

@@ -31,6 +31,8 @@ Press ⌘K (Ctrl+K elsewhere) for the command palette. It runs any action or sav
 
 To change a saved query, choose **Manage saved queries** from the bookmark menu, then **Edit**. If you run one and then change the search, the same menu offers to update it.
 
+Typing in the search box filters the errors already on screen. Press Return to search AWS for the text. Click a column heading to sort by it, and again to reverse the order.
+
 | Shortcut | Action |
 |---|---|
 | ⌘↩ | Run the query, or stop it |
@@ -85,7 +87,7 @@ Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs
 ## How errors are found
 
 1. CloudWatch filters events with a pattern built from your detection rules. AWS supports only simple regular expressions. If a rule uses groups, character sets or anchors, the app asks before downloading every log line in the range and checking them itself.
-2. The app checks each match again. It drops events logged as info, debug or warning, and phrases like "0 errors", unless there is a traceback or a Lambda timeout.
+2. The app checks each match again. It drops events logged as info, debug or warning, and phrases like "0 errors", unless there is a traceback or a Lambda timeout. It also drops CloudWatch metrics written as log lines (the embedded metric format), unless the line reports an error itself.
 
 Rules can be edited in Settings. Saved queries keep their own copy.
 

@@ -2,7 +2,7 @@
 //! secrets and tokens in those files are skipped, never returned.
 
 use serde::Serialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Profile {
@@ -14,6 +14,12 @@ fn path(variable: &str, file: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
         .map(PathBuf::from)
         .or_else(|| Some(dirs::home_dir()?.join(".aws").join(file)))
+}
+
+/// When each AWS config file last changed, to notice a profile being edited.
+pub fn changed() -> [Option<SystemTime>; 2] {
+    [("AWS_CONFIG_FILE", "config"), ("AWS_SHARED_CREDENTIALS_FILE", "credentials")]
+        .map(|(variable, file)| std::fs::metadata(path(variable, file)?).ok()?.modified().ok())
 }
 
 pub fn list() -> Vec<Profile> {

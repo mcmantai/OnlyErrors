@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { useDeferredValue, useEffect, useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { api } from "../api";
 import type { Draft, Results } from "../App";
 import { Icon } from "../components/Icon";
 import { Detail } from "../components/Detail";
 import { Divider, savedWidth } from "../components/Divider";
-import { ErrorList } from "../components/ErrorList";
+import { ErrorList, ListHeader, Placeholders } from "../components/ErrorList";
 import { LogGroupPicker } from "../components/LogGroupPicker";
 import { Menu } from "../components/Menu";
 import { CustomRange, RangePicker } from "../components/RangePicker";
-import { describeRange, errorText, groupEvents, keys, plural, SORTS, sortEvents, toCsv, type Sort } from "../lib";
-import type { Profile, Rule, SavedQuery, Severity } from "../types";
+import { describeRange, errorText, formatTime, groupEvents, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, type Sort } from "../lib";
+import type { LogGroups, Profile, Rule, SavedQuery, Severity } from "../types";
 
 const ROWS = 200;
 
@@ -19,8 +19,6 @@ const SEVERITIES: { value: Severity | ""; label: string }[] = [
   { value: "error", label: "Error" },
   { value: "timeout", label: "Timeout" },
 ];
-
-const sortValue = ({ key, descending }: Sort) => `${key} ${descending ? "down" : "up"}`;
 
 /** Things the command palette and shortcuts can ask this screen to do. */
 export type ExploreAction = "pick" | "search" | "save" | "csv" | "json";
@@ -42,7 +40,7 @@ interface Props {
   grouped: boolean;
   onGrouped: (grouped: boolean) => void;
   accountId: string | null;
-  onLoaded: (names: string[], accountId: string | null) => void;
+  onLoaded: (found: LogGroups) => void;
   action: ExploreAction | null;
   onActionDone: () => void;
   rules: Rule[];
@@ -54,7 +52,7 @@ export function Explore(props: Props) {
   const { draft, setDraft, results, running, error, onRun, onMore, onStop, broad, onBroad, grouped, onGrouped, accountId, onLoaded, action, onActionDone } = props;
   const [severity, setSeverity] = useState<Severity | "">("");
   const [type, setType] = useState("");
-  const [sort, setSort] = useState<Sort>({ key: "timestampMs", descending: true });
+  const [sort, setSort] = useState<Sort>(NEWEST_FIRST);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rows, setRows] = useState(ROWS);
   const [saving, setSaving] = useState(false);
@@ -73,11 +71,16 @@ export function Explore(props: Props) {
 
   // FilterLogEvents doesn't say which account it read, so it comes from the log group list.
   const events = useMemo(() => (results?.events ?? []).map((e) => ({ ...e, accountId })), [results, accountId]);
+  // Filters what is already here while typing. Only a new search looks further.
+  const needle = useDeferredValue(needleOf(draft.search));
+  const searched = needleOf(request?.search ?? "");
+  const narrower = needle.includes(searched);
+  const matching = useMemo(() => (needle ? events.filter((e) => e.raw.toLowerCase().includes(needle)) : events), [events, needle]);
   const groupCount = request?.logGroups.length ?? 0;
   const types = useMemo(() => [...new Set(events.flatMap((e) => e.errorType ?? []))].sort(), [events]);
   const visible = useMemo(
-    () => sortEvents(events.filter((e) => (!severity || e.severity === severity) && (!type || e.errorType === type)), sort),
-    [events, severity, type, sort],
+    () => sortEvents(matching.filter((e) => (!severity || e.severity === severity) && (!type || e.errorType === type)), sort),
+    [matching, severity, type, sort],
   );
   const table = useMemo(
     () => (grouped ? groupEvents(visible, sort) : visible.map((e) => ({ key: e.id, events: [e] }))),
@@ -92,10 +95,13 @@ export function Explore(props: Props) {
     if (next) setSelectedId(next.id);
   };
 
-  // Each view has one order that makes no sense in the other.
+  // Single events have no count to sort by.
   useEffect(() => {
-    setSort((s) => (s.key === (grouped ? "logStream" : "count") ? SORTS[0] : s));
+    if (!grouped) setSort((s) => (s.key === "count" ? NEWEST_FIRST : s));
   }, [grouped]);
+  const day = (ms: number) => formatTime(ms).slice(0, 10);
+  const showDate = request !== undefined && day(request.startMs) !== day(request.endMs);
+  const searching = running && results !== null;
   const ready = draft.profile !== "" && draft.logGroups.length > 0;
 
   const exportAs = async (format: string) => {
@@ -153,12 +159,13 @@ export function Explore(props: Props) {
 
       <div className={selected ? "split" : "split closed"} style={{ "--detail": `${detailWidth}%` } as CSSProperties}>
         <div className="panel list">
+          {searching && <Progress done={groupCount - results.pending.length} of={groupCount} />}
           {(events.length > 0 || running) && (
             <div className="list-top">
               <div className="filters" role="group" aria-label="Severity">
                 {SEVERITIES.map(({ value, label }) => {
-                  const count = value ? events.filter((e) => e.severity === value).length : events.length;
-                  return (value === "" || count > 0) && (
+                  const count = value ? matching.filter((e) => e.severity === value).length : matching.length;
+                  return (value === "" || count > 0 || severity === value) && (
                     <button key={value} aria-pressed={severity === value} onClick={() => setSeverity(value)}>
                       {value && <i className={value} />}{label} <b>{count.toLocaleString()}</b>
                     </button>
@@ -172,17 +179,24 @@ export function Explore(props: Props) {
                   filter={types.length > 8 ? "Find a type" : undefined}
                 />
               )}
-              {running && results && (
+              {searching && (
                 <span className="progress" role="status">
                   {groupCount > 1 ? `Searched ${groupCount - results.pending.length} of ${groupCount} log groups` : "Searching"}
                 </span>
               )}
             </div>
           )}
+          {matching.length > 0 && !narrower && (
+            <p className="narrowed">These errors all contain "{request!.search.trim()}". <button className="link" disabled={!ready} onClick={onRun}>Run the query again</button> to look beyond them.</p>
+          )}
           <div className="results">
+            {(visible.length > 0 || (searching && events.length === 0)) && <ListHeader grouped={grouped} sort={sort} onSort={setSort} />}
             {visible.length > 0 ? (
               <>
-                <ErrorList rows={shown} grouped={grouped} partial={partial} selectedKey={row?.key ?? null} onSelect={(r) => setSelectedId(r?.events[0].id ?? null)} onStep={step} />
+                <ErrorList
+                  rows={shown} grouped={grouped} partial={partial} showDate={showDate} needle={needle} type={type} onType={types.length > 1 ? setType : undefined}
+                  selectedKey={row?.key ?? null} onSelect={(r) => setSelectedId(r?.events[0].id ?? null)} onStep={step}
+                />
                 <div className="more">
                   {table.length > rows ? <button onClick={() => setRows(rows + ROWS)}>Show more</button>
                     : running ? <span className="muted">Searching for more…</span>
@@ -190,8 +204,8 @@ export function Explore(props: Props) {
                     : <span className="muted">No older errors in this time range</span>}
                 </div>
               </>
-            ) : (
-              <Empty {...props} filtered={events.length > 0} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
+            ) : searching && events.length === 0 ? <Placeholders grouped={grouped} /> : (
+              <Empty {...props} filtered={events.length > 0} text={needle && matching.length === 0 ? draft.search.trim() : ""} complete={narrower && !partial} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
             )}
           </div>
           {(events.length > 0 || running) && (
@@ -200,11 +214,6 @@ export function Explore(props: Props) {
                 <button aria-pressed={grouped} onClick={() => onGrouped(true)}>Grouped</button>
                 <button aria-pressed={!grouped} onClick={() => onGrouped(false)}>Every event</button>
               </div>
-              <Menu
-                label="Sort" className="quiet" width={200} value={sortValue(sort)}
-                onChange={(value) => setSort(SORTS.find((s) => sortValue(s) === value)!)}
-                options={SORTS.filter((s) => s.key !== (grouped ? "logStream" : "count")).map((s) => ({ value: sortValue(s), label: s.label }))}
-              ><Icon name="sort" /><span className="value">{SORTS.find((s) => sortValue(s) === sortValue(sort))!.label}</span></Menu>
               {visible.length > 0 && (
                 <Menu
                   label="Export" action className="quiet export" width={170} value="" onChange={(format) => void exportAs(format)}
@@ -223,14 +232,32 @@ export function Explore(props: Props) {
   );
 }
 
-function Empty({ profiles, draft, results, running, broad, error, onMore, filtered, savedQueries, onOpenSaved, onPick, onSave }: Props & {
+function Progress({ done, of }: { done: number; of: number }) {
+  // One log group gives no way to tell how far along it is.
+  return <div className={of > 1 ? "bar" : "bar unknown"} aria-hidden="true"><i style={of > 1 ? { width: `${Math.max(4, (done / of) * 100)}%` } : undefined} /></div>;
+}
+
+function Empty({ profiles, draft, results, running, broad, error, onMore, onRun, filtered, text, complete, savedQueries, onOpenSaved, onPick, onSave }: Props & {
+  /** Errors were found, but none are shown. */
   filtered: boolean;
+  /** The search text, when that alone hides them. */
+  text: string;
+  /** Searching again for this text wouldn't find more. */
+  complete: boolean;
   onPick: () => void;
   onSave: () => void;
 }) {
   if (broad || (error && !results)) return null;
+  if (filtered && text) {
+    return (
+      <div className="empty">
+        <h2>No loaded errors contain "{text}"</h2>
+        <p>{running ? "The search is still going." : complete ? "Every error in this search was checked. Try other text." : "There may be some that aren't loaded yet."}</p>
+        {!running && !complete && <button className="primary" onClick={onRun}>Search for it</button>}
+      </div>
+    );
+  }
   if (filtered) return <div className="empty"><h2>No errors match these filters</h2><p>Choose another severity or error type.</p></div>;
-  if (running) return <div className="empty"><h2>Looking for errors</h2><p>They'll appear here as they're found.</p></div>;
   if (profiles.length === 0) {
     return <div className="empty"><h2>No AWS profiles found</h2><p>Add one to ~/.aws/config, then reopen OnlyErrors.</p></div>;
   }

@@ -4,7 +4,7 @@
 use crate::{
     detect::{Detector, Severity},
     machines::{self, Machine},
-    parse,
+    parse, profiles,
     request::{self, Raw, RequestLogs},
 };
 use aws_config::{SdkConfig, profile::ProfileFileCredentialsProvider, provider_config::ProviderConfig, Region};
@@ -22,9 +22,14 @@ use aws_smithy_runtime_api::{
     },
 };
 use aws_smithy_types::config_bag::ConfigBag;
-use futures_util::{stream, StreamExt};
+use futures_util::{lock::Mutex, stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::LazyLock,
+    time::{Duration, Instant, SystemTime},
+};
 
 /// These calls are read-only and have no per-GB scan charge. Logs Insights
 /// (StartQuery) does, so it is deliberately left out.
@@ -85,6 +90,58 @@ async fn config(profile: &str, region: &str) -> SdkConfig {
         .await
 }
 
+/// How long an unused connection is kept. A short time, as one left open while the
+/// computer slept looks fine but never answers.
+const KEEP_OPEN: Duration = Duration::from_secs(60);
+
+type AwsFiles = [Option<SystemTime>; 2];
+
+/// A client holds its connections and credentials, so reusing it saves setting up
+/// both again for every step of a search.
+struct Open {
+    client: Client,
+    files: AwsFiles,
+    used: SystemTime,
+}
+
+impl Open {
+    /// An edited profile may point to another account, so its client isn't reused.
+    fn usable(&self, files: &AwsFiles, now: SystemTime) -> bool {
+        self.files == *files && now.duration_since(self.used).is_ok_and(|idle| idle < KEEP_OPEN)
+    }
+}
+
+static OPEN: LazyLock<Mutex<HashMap<(String, String), Open>>> = LazyLock::new(Mutex::default);
+
+/// Runs a read with the open client for this profile and region. If that client's
+/// sign-in has stopped working, it tries once more with a new one, as the user may
+/// have signed in again since.
+async fn with_client<T, F: Future<Output = Result<T, String>>>(profile: &str, region: &str, read: impl Fn(Client) -> F) -> Result<T, String> {
+    let key = (profile.to_string(), region.to_string());
+    loop {
+        let (client, reused) = {
+            let mut open = OPEN.lock().await;
+            let (files, now) = (profiles::changed(), SystemTime::now());
+            open.retain(|_, o| o.usable(&files, now));
+            let reused = open.contains_key(&key);
+            if !reused {
+                open.insert(key.clone(), Open { client: client(profile, region).await, files, used: now });
+            }
+            let entry = open.get_mut(&key).expect("just added");
+            entry.used = now;
+            (entry.client.clone(), reused)
+        };
+        let result = read(client).await;
+        if result.is_err() {
+            OPEN.lock().await.remove(&key);
+        }
+        match result {
+            Err(error) if reused && is_sign_in_error(&error) => {}
+            result => return result,
+        }
+    }
+}
+
 async fn client(profile: &str, region: &str) -> Client {
     let shared = config(profile, region).await;
     Client::from_conf(
@@ -94,6 +151,11 @@ async fn client(profile: &str, region: &str) -> Client {
             .retry_config(RetryConfig::standard().with_max_attempts(8))
             .build(),
     )
+}
+
+/// Matches the messages `explain` gives when the credentials are the problem.
+fn is_sign_in_error(message: &str) -> bool {
+    ["The sign-in for", "isn't allowed to do this", "AWS rejected the credentials", "No usable credentials"].iter().any(|m| message.contains(m))
 }
 
 fn explain<E: std::error::Error>(error: E, profile: &str, needs: &str) -> String {
@@ -131,7 +193,10 @@ pub struct LogGroups {
 }
 
 pub async fn list_log_groups(profile: &str, region: &str, pattern: Option<String>) -> Result<LogGroups, String> {
-    let client = client(profile, region).await;
+    with_client(profile, region, |client| list_log_groups_with(client, profile, pattern.clone())).await
+}
+
+async fn list_log_groups_with(client: Client, profile: &str, pattern: Option<String>) -> Result<LogGroups, String> {
     let mut pages = client
         .describe_log_groups()
         .set_log_group_name_pattern(pattern.filter(|p| !p.trim().is_empty()))
@@ -155,7 +220,7 @@ pub async fn list_log_groups(profile: &str, region: &str, pattern: Option<String
     Ok(LogGroups { names, account_id, truncated })
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
     profile: String,
@@ -201,8 +266,11 @@ pub async fn search(request: SearchRequest) -> Result<SearchStep, String> {
     if request.start_ms >= request.end_ms {
         return Err("The start time must be before the end time.".into());
     }
-    let client = client(&request.profile, &request.region).await;
-    search_with(&client, request).await
+    with_client(&request.profile, &request.region, |client| {
+        let request = request.clone();
+        async move { search_with(&client, request).await }
+    })
+    .await
 }
 
 async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchStep, String> {
@@ -258,7 +326,7 @@ fn read_event(event: &FilteredLogEvent, request: &SearchRequest, needle: &str, d
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinesRequest {
     profile: String,
@@ -273,8 +341,11 @@ pub struct LinesRequest {
 
 /// Every log line of the Lambda request that logged this error.
 pub async fn request_logs(request: LinesRequest) -> Result<RequestLogs, String> {
-    let client = client(&request.profile, &request.region).await;
-    request_logs_with(&client, request).await
+    with_client(&request.profile, &request.region, |client| {
+        let request = request.clone();
+        async move { request_logs_with(&client, request).await }
+    })
+    .await
 }
 
 async fn request_logs_with(client: &Client, request: LinesRequest) -> Result<RequestLogs, String> {
@@ -428,6 +499,28 @@ mod tests {
                 .interceptor(ReadOnlyGuard)
                 .build(),
         )
+    }
+
+    #[test]
+    fn an_open_client_is_dropped_when_idle_or_its_profile_changes() {
+        let now = SystemTime::now();
+        let files = [Some(now), None];
+        let open = Open { client: offline(), files, used: now };
+        assert!(open.usable(&files, now + Duration::from_secs(59)));
+        assert!(!open.usable(&files, now + Duration::from_secs(60)));
+        assert!(!open.usable(&files, now - Duration::from_secs(1)), "the clock went back");
+        assert!(!open.usable(&[Some(now + Duration::from_secs(1)), None], now));
+    }
+
+    #[test]
+    fn only_sign_in_problems_reconnect() {
+        let explained = |detail: &str| explain(std::io::Error::other(detail.to_string()), "test", LOGS_ACCESS);
+        for detail in ["ExpiredTokenException", "AccessDeniedException", "UnrecognizedClientException", "CredentialsNotLoaded"] {
+            assert!(is_sign_in_error(&explained(detail)), "{detail}");
+        }
+        for detail in ["ThrottlingException", "dispatch failure", "something else"] {
+            assert!(!is_sign_in_error(&explained(detail)), "{detail}");
+        }
     }
 
     #[tokio::test]

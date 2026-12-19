@@ -58,7 +58,10 @@ export async function demo(command: string, args: Record<string, any>): Promise<
   await wait(command === "search" ? 700 : 120);
   switch (command) {
     case "list_profiles": return [{ name: "default", region: "us-west-2" }, { name: "staging", region: "us-east-1" }];
-    case "list_log_groups": return { names: groups.filter((g) => g.includes(args.pattern ?? "")), accountId: "123456789012", truncated: false };
+    case "list_log_groups":
+      // Acts like an account with too many log groups to list at once.
+      if (localStorage.getItem("demoMany")) return { names: args.pattern ? groups.filter((g) => g.includes(args.pattern)) : groups.slice(0, 3), accountId: "123456789012", truncated: !args.pattern };
+      return { names: groups.filter((g) => g.includes(args.pattern ?? "")), accountId: "123456789012", truncated: false };
     case "request_logs": {
       await wait(400);
       const { id: current, timestampMs, logGroup } = args.request;

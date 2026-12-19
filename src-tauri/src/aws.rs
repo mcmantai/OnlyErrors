@@ -175,6 +175,9 @@ fn explain<E: std::error::Error>(error: E, profile: &str, needs: &str) -> String
     if has(&["CredentialsNotLoaded", "ProviderError", "InvalidConfiguration", "no credentials"]) {
         return format!("No usable credentials were found for \"{profile}\". Check ~/.aws/config and ~/.aws/credentials.");
     }
+    if has(&["ResourceNotFoundException"]) {
+        return "This log group or stream no longer exists in this region.".into();
+    }
     if has(&["LimitExceeded", "Throttling"]) {
         return "AWS is limiting requests for this account. Wait a moment and try again.".into();
     }
@@ -259,6 +262,8 @@ pub struct SearchStep {
     events: Vec<ErrorEvent>,
     /// Set while there is more of the time range to search.
     token: Option<String>,
+    /// The log group no longer exists.
+    missing: bool,
 }
 
 /// Searches one log group for a short while, newest events first.
@@ -289,14 +294,21 @@ async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchSt
             .set_start_from_head((request.start_ms >= NEWEST_FIRST_SINCE_MS).then_some(false))
             .set_next_token(token.clone())
             .send()
-            .await
-            .map_err(|e| explain(e, &request.profile, LOGS_ACCESS))?;
+            .await;
+        let page = match page {
+            Ok(page) => page,
+            // One deleted log group shouldn't stop the search of the others.
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_resource_not_found_exception()) => {
+                return Ok(SearchStep { events, token: None, missing: true });
+            }
+            Err(e) => return Err(explain(e, &request.profile, LOGS_ACCESS)),
+        };
         events.extend(page.events().iter().filter_map(|e| read_event(e, &request, &needle, &detector)));
         // A repeated token would loop forever.
         let next = page.next_token.filter(|t| token.as_ref() != Some(t));
         token = next;
         if token.is_none() || began.elapsed() >= STEP || events.len() >= STEP_EVENTS {
-            return Ok(SearchStep { events, token });
+            return Ok(SearchStep { events, token, missing: false });
         }
     }
 }
@@ -627,9 +639,10 @@ mod tests {
                     }
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
+                    let status = if response.contains("\"__type\"") { "400 Bad Request" } else { "200 OK" };
                     write!(
                         reader.get_mut(),
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-amz-json-1.1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/x-amz-json-1.1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
                         response.len()
                     )
                     .unwrap();
@@ -638,6 +651,25 @@ mod tests {
                 .collect()
         });
         (url, server)
+    }
+
+    #[tokio::test]
+    async fn a_deleted_log_group_is_reported_not_an_error() {
+        let (url, server) = stub(vec![r#"{"__type":"ResourceNotFoundException","message":"The specified log group does not exist."}"#]);
+        let client = Client::from_conf(offline().config().to_builder().endpoint_url(url).build());
+        let request = SearchRequest {
+            profile: "test".into(),
+            region: "us-east-1".into(),
+            log_group: "/aws/lambda/gone".into(),
+            start_ms: 1_767_225_000_000,
+            end_ms: 1_767_226_000_000,
+            search: String::new(),
+            rules: default_rules(),
+            token: None,
+        };
+        let step = search_with(&client, request).await.unwrap();
+        assert!(step.missing && step.token.is_none() && step.events.is_empty());
+        server.join().unwrap();
     }
 
     #[tokio::test]

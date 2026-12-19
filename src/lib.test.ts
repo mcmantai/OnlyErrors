@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { clampWidth } from "./components/Divider";
-import { fingerprint, foundIn, groupEvents, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
+import { fingerprint, foundIn, groupEvents, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv, withoutRepeats } from "./lib";
 import type { ErrorEvent } from "./types";
 
 const event = (over: Partial<ErrorEvent>): ErrorEvent => ({
@@ -113,4 +113,17 @@ test("a row says where a hidden match is", () => {
   expect(foundIn(e, "orders")).toBe("stack trace");
   expect(foundIn(e, "abc-123")).toBe("raw event");
   expect(foundIn(e, "")).toBeNull();
+});
+
+test("Lambda's summary is left out only when the failure itself is listed", () => {
+  const timeout = event({ id: "a", requestId: "r1", severity: "timeout", raw: "2026-01-01T00:00:00Z r1 Task timed out after 3.00 seconds" });
+  const summary = event({ id: "b", requestId: "r1", severity: "timeout", raw: "REPORT RequestId: r1\tDuration: 3000 ms\tStatus: timeout" });
+  const handled = event({ id: "c", requestId: "r1", raw: "ERROR retrying" });
+  const crash = event({ id: "d", requestId: "r2", raw: "RequestId: r2 Error: Runtime exited" });
+  const failed = event({ id: "e", requestId: "r2", raw: '{"type":"platform.report","record":{"requestId":"r2","status":"error"}}' });
+  const ids = (events: ErrorEvent[]) => withoutRepeats(events).map((e) => e.id);
+  expect(ids([summary, timeout, failed, crash])).toEqual(["a", "d"]);
+  expect(ids([summary, handled])).toEqual(["b", "c"]);
+  expect(ids([failed])).toEqual(["e"]);
+  expect(ids([failed, { ...crash, logGroup: "/other" }])).toEqual(["e", "d"]);
 });

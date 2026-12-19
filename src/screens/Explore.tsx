@@ -8,7 +8,7 @@ import { ErrorList, ListHeader, Placeholders } from "../components/ErrorList";
 import { LogGroupPicker } from "../components/LogGroupPicker";
 import { Menu } from "../components/Menu";
 import { CustomRange, RangePicker } from "../components/RangePicker";
-import { describeRange, errorText, formatTime, groupEvents, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, type Sort } from "../lib";
+import { describeRange, errorText, formatTime, groupEvents, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, withoutRepeats, type Sort } from "../lib";
 import type { LogGroups, Profile, Rule, SavedQuery, Severity } from "../types";
 
 const ROWS = 200;
@@ -75,9 +75,9 @@ export function Explore(props: Props) {
   const needle = useDeferredValue(needleOf(draft.search));
   const searched = needleOf(request?.search ?? "");
   const narrower = needle.includes(searched);
-  const matching = useMemo(() => (needle ? events.filter((e) => e.raw.toLowerCase().includes(needle)) : events), [events, needle]);
+  const matching = useMemo(() => withoutRepeats(needle ? events.filter((e) => e.raw.toLowerCase().includes(needle)) : events), [events, needle]);
   const groupCount = request?.logGroups.length ?? 0;
-  const types = useMemo(() => [...new Set(events.flatMap((e) => e.errorType ?? []))].sort(), [events]);
+  const types = useMemo(() => [...new Set(withoutRepeats(events).flatMap((e) => e.errorType ?? []))].sort(), [events]);
   const visible = useMemo(
     () => sortEvents(matching.filter((e) => (!severity || e.severity === severity) && (!type || e.errorType === type)), sort),
     [matching, severity, type, sort],
@@ -150,6 +150,13 @@ export function Explore(props: Props) {
 
       {(error ?? exportError) && <div className="notice bad" role="alert"><p>{error ?? exportError}</p></div>}
 
+      {results !== null && results.missing.length > 0 && (
+        <div className="notice" role="status">
+          <p>{results.missing.length === 1 ? "Skipped a log group that no longer exists" : `Skipped ${results.missing.length} log groups that no longer exist`}: {results.missing.join(", ")}</p>
+          <div className="actions"><button onClick={() => setDraft((d) => ({ ...d, logGroups: d.logGroups.filter((g) => !results.missing.includes(g)) }))} disabled={!draft.logGroups.some((g) => results.missing.includes(g))}>Remove from search</button></div>
+        </div>
+      )}
+
       {broad && (
         <div className="notice" role="alert">
           <p>AWS can't filter with one of your regular expression rules, so every log line in this time range would be downloaded and checked here. That can be slow, and AWS may charge for very large downloads.</p>
@@ -194,7 +201,7 @@ export function Explore(props: Props) {
             {visible.length > 0 ? (
               <>
                 <ErrorList
-                  rows={shown} grouped={grouped} partial={partial} showDate={showDate} needle={needle} type={type} onType={types.length > 1 ? setType : undefined}
+                  rows={shown} grouped={grouped} partial={partial} showDate={showDate} needle={needle}
                   selectedKey={row?.key ?? null} onSelect={(r) => setSelectedId(r?.events[0].id ?? null)} onStep={step}
                 />
                 <div className="more">
@@ -266,6 +273,9 @@ function Empty({ profiles, draft, results, running, broad, error, onMore, onRun,
   }
   if (results?.pending.length) {
     return <div className="empty"><h2>No errors so far</h2><p>The search stopped before it reached the end of the time range.</p><button onClick={onMore}>Continue search</button></div>;
+  }
+  if (results && results.missing.length === results.request.logGroups.length) {
+    return <div className="empty"><h2>Nothing to search</h2><p>The log groups you chose no longer exist in this region.</p><button onClick={onPick}>Choose log groups</button></div>;
   }
   if (results) {
     return (

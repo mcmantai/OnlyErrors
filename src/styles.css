@@ -229,9 +229,6 @@ li:first-child > .group { padding-top: 4px; }
 .what strong { font-size: 14px; font-weight: 600; }
 .line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .message { min-width: 0; color: var(--soft); font: 12px/1.6 var(--mono); }
-.row-action { grid-area: what; justify-self: end; height: 28px; padding: 0 10px; background: #33406d; font-size: 12px; opacity: 0; pointer-events: none; }
-.row-action:hover:not(:disabled) { background: #40508a; }
-.errors li:hover .row-action, .row-action:focus-visible, .errors:focus-visible li[aria-selected="true"] .row-action { opacity: 1; pointer-events: auto; }
 .where { grid-area: where; min-width: 0; color: var(--muted); white-space: nowrap; }
 .when { grid-area: when; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .count { grid-area: count; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }

@@ -27,6 +27,8 @@ export interface Results {
   events: ErrorEvent[];
   /** Log groups not searched to the end yet, because of Stop, an error or a full page. */
   pending: Pending[];
+  /** Log groups that were skipped because they no longer exist. */
+  missing: string[];
 }
 
 /** Log groups searched at the same time. AWS allows 5 to 25 calls a second. */
@@ -62,6 +64,26 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const latestRun = useRef(0);
+  /** Set while Settings holds changes that aren't saved. Says whether saving worked. */
+  const saveSettings = useRef<(() => Promise<boolean>) | null>(null);
+  /** What to do once the user has saved or discarded those changes. */
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  /** Read by a search that waited for new settings to be saved. */
+  const rulesNow = useRef<Settings["rules"]>([]);
+  if (settings) rulesNow.current = settings.rules;
+
+  const leave = (then: () => void) => {
+    if (saveSettings.current) setLeaving(() => then);
+    else then();
+  };
+  const finishLeaving = async (save: boolean) => {
+    const then = leaving;
+    setLeaving(null);
+    // Settings says what went wrong if saving fails, so stay there.
+    if (save && !(await saveSettings.current?.())) return;
+    saveSettings.current = null;
+    then?.();
+  };
 
   const refreshSaved = useCallback(async () => {
     const queries = await api.savedQueries();
@@ -152,7 +174,8 @@ export default function App() {
     );
     const queue = [...left];
     let events = previous?.events ?? [];
-    const publish = () => setResults({ request, events, pending: [...left].map((p) => ({ ...p })) });
+    let missing = previous?.missing ?? [];
+    const publish = () => setResults({ request, events, missing, pending: [...left].map((p) => ({ ...p })) });
 
     setRunning(true);
     setBroad(null);
@@ -167,6 +190,7 @@ export default function App() {
           if (!current()) return;
           events = mergeEvents(events, step.events.map((e) => ({ ...e, accountId: null, fingerprint: fingerprint(e) })));
           found += step.events.length;
+          if (step.missing) missing = [...missing, group.logGroup];
           group.token = step.token;
           if (!step.token) left.delete(group);
           publish();
@@ -186,7 +210,7 @@ export default function App() {
   const run = async (from: Draft = draft) => {
     if (!settings || !from.profile || from.logGroups.length === 0) return;
     const { profile, region, logGroups, search } = from;
-    const rules = from.saved?.rules ?? settings.rules;
+    const rules = from.saved?.rules ?? rulesNow.current;
     const request = { profile, region, logGroups, search, rules, ...resolveRange(from.range) };
     clearResults();
     const run = latestRun.current;
@@ -200,7 +224,7 @@ export default function App() {
     }
   };
 
-  const openSaved = (query: SavedQuery) => {
+  const openSaved = (query: SavedQuery) => leave(() => {
     const next: Draft = {
       profile: draft.profile, region: query.region, logGroups: query.logGroups,
       range: query.range, search: query.search, saved: query,
@@ -208,7 +232,7 @@ export default function App() {
     setDraft(next);
     setScreen("Explore");
     void run(next);
-  };
+  });
 
   const account = `${draft.profile} ${draft.region}`;
   const onLoaded = useCallback((found: LogGroups) => {
@@ -257,20 +281,20 @@ export default function App() {
   const pickSaved = (value: string) => {
     if (value === "update" && changed) return void updateSaved(changed);
     if (value === "save") return explore("save");
-    if (value === "manage") return setScreen("Saved Queries");
+    if (value === "manage") return leave(() => setScreen("Saved Queries"));
     const query = savedQueries.find((q) => String(q.id) === value);
     if (query) openSaved(query);
   };
 
-  const explore = (next: ExploreAction) => {
+  const explore = (next: ExploreAction) => leave(() => {
     setScreen("Explore");
     setAction(next);
-  };
-  const go = (next: Draft) => {
+  });
+  const go = (next: Draft) => leave(() => {
     setDraft(next);
     setScreen("Explore");
     void run(next);
-  };
+  });
 
   const ready = draft.profile !== "" && draft.logGroups.length > 0;
   const actions: (Command & { keys?: string })[] = [
@@ -286,8 +310,8 @@ export default function App() {
       { value: "csv", label: "Export as CSV", keys: "mod+E", run: () => explore("csv") },
       { value: "json", label: "Export as JSON", run: () => explore("json") },
     ] : []),
-    { value: "explore", label: "Go to errors", keys: "mod+1", run: () => setScreen("Explore") },
-    { value: "saved", label: "Go to saved queries", keys: "mod+2", run: () => setScreen("Saved Queries") },
+    { value: "explore", label: "Go to errors", keys: "mod+1", run: () => leave(() => setScreen("Explore")) },
+    { value: "saved", label: "Go to saved queries", keys: "mod+2", run: () => leave(() => setScreen("Saved Queries")) },
     { value: "settings", label: "Go to settings", keys: "mod+,", run: () => setScreen("Settings") },
     ...(updating === null ? [{ value: "update", label: "Check for updates", run: () => void checkNow() }] : []),
   ].map((a) => ({ ...a, group: "Actions", shortcut: "keys" in a && a.keys ? keys(a.keys) : undefined }));
@@ -370,7 +394,7 @@ export default function App() {
         {isDemo && <span className="demo">Demo data</span>}
         <nav aria-label="Main">
           {update && (
-            <button className="update" disabled={updating !== null} onClick={runUpdate} title={updateFailed ? "The update failed" : `Version ${update} is ready`}>
+            <button className="update" disabled={updating !== null} onClick={() => leave(() => void runUpdate())} title={updateFailed ? "The update failed" : `Version ${update} is ready`}>
               <Icon name="download" />
               {updating === null ? (updateFailed ? "Download from GitHub" : "Update and restart")
                 : updating < 100 ? `Downloading ${updating}%` : "Installing…"}
@@ -389,7 +413,7 @@ export default function App() {
             <Icon name="bookmark" />
           </Menu>
           <button className={palette ? "nav on" : "nav"} aria-label="Commands" aria-haspopup="dialog" title={`All commands (${keys("mod+K")})`} onClick={() => setPalette(true)}><Icon name="menu" /></button>
-          <button className={screen === "Settings" ? "nav on" : "nav"} aria-label="Settings" title={`Settings (${keys("mod+,")})`} aria-current={screen === "Settings" ? "page" : undefined} onClick={() => setScreen(screen === "Settings" ? "Explore" : "Settings")}><Icon name="settings" /></button>
+          <button className={screen === "Settings" ? "nav on" : "nav"} aria-label="Settings" title={`Settings (${keys("mod+,")})`} aria-current={screen === "Settings" ? "page" : undefined} onClick={() => (screen === "Settings" ? leave(() => setScreen("Explore")) : setScreen("Settings"))}><Icon name="settings" /></button>
         </nav>
         <p className="update-note" role="status">{updateNote}</p>
       </header>
@@ -406,7 +430,23 @@ export default function App() {
         />
       )}
       {screen === "Saved Queries" && <Saved queries={savedQueries} onOpen={openSaved} onChange={refreshSaved} onEdit={editSaved} profile={draft.profile} rules={settings.rules} onExplore={() => setScreen("Explore")} />}
-      {screen === "Settings" && <SettingsScreen onBack={() => setScreen("Explore")} settings={settings} profiles={profiles} onSave={setSettings} />}
+      {screen === "Settings" && <SettingsScreen
+        onBack={() => leave(() => setScreen("Explore"))} settings={settings} profiles={profiles} unsaved={saveSettings}
+        onSave={(saved) => { rulesNow.current = saved.rules; setSettings(saved); }}
+      />}
+      {leaving && (
+        <dialog ref={(node) => { if (node && !node.open) node.showModal(); }} onClose={() => setLeaving(null)} aria-labelledby="unsaved-title">
+          <form onSubmit={(e) => { e.preventDefault(); void finishLeaving(true); }}>
+            <h2 id="unsaved-title">You have unsaved changes</h2>
+            <p className="muted">Save your changes to Settings, or they will be lost.</p>
+            <div className="actions">
+              <button type="button" onClick={() => setLeaving(null)}>Keep editing</button>
+              <button type="button" onClick={() => void finishLeaving(false)}>Discard</button>
+              <button type="submit" className="primary">Save</button>
+            </div>
+          </form>
+        </dialog>
+      )}
       {palette && <Palette commands={commands()} findGroups={listed?.truncated ? findGroups : undefined} onClose={() => setPalette(false)} onSearch={(logGroups) => go({ ...draft, logGroups, saved: null })} />}
     </div>
   );

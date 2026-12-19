@@ -5,10 +5,10 @@
 //! where the log level and "0 errors" style phrases can be taken into account.
 
 use crate::parse::json_message;
-use regex::{Regex, RegexBuilder};
+use regex::{Captures, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -132,8 +132,25 @@ fn aws_filter(rules: &[Rule]) -> Option<String> {
     for rule in enabled().filter(|r| r.kind == MatchKind::Regex) {
         parts.push(aws_regex(&rule.pattern)?);
     }
-    let filter = format!("%{}%", parts.join("|"));
-    (filter.len() <= MAX_AWS_FILTER).then_some(filter)
+    let join = |parts: &[String]| Some(format!("%{}%", parts.join("|"))).filter(|f| f.len() <= MAX_AWS_FILTER);
+    let filter = join(&parts)?;
+    if level_rule(rules, "error").is_some() {
+        parts.extend(aws_regex(r#"level"\s*:\s*5\d"#));
+    }
+    if level_rule(rules, "fatal").is_some() {
+        parts.extend([r#"level"\s*:\s*60"#, "critical", "panic"].into_iter().filter_map(aws_regex));
+    }
+    // Long custom rules may leave no room. Going without beats downloading everything.
+    join(&parts).or(Some(filter))
+}
+
+/// The ERROR and FATAL rules also cover other ways of logging at that level, such as
+/// CRITICAL or a number, unless they are turned off.
+fn level_rule(rules: &[Rule], word: &str) -> Option<Severity> {
+    rules
+        .iter()
+        .find(|r| r.enabled && r.kind == MatchKind::Word && r.pattern.eq_ignore_ascii_case(word))
+        .map(|r| r.severity)
 }
 
 impl Rule {
@@ -151,6 +168,9 @@ pub struct Detector {
     /// A CloudWatch filter that lets through everything the rules could match, or
     /// `None` if a rule can't be expressed in AWS's limited regex syntax.
     pub aws_filter: Option<String>,
+    /// What a line logged at each level counts as, when that level's rule is on.
+    error_level: Option<Severity>,
+    fatal_level: Option<Severity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +185,37 @@ static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
     )
     .case_insensitive(true)
     .build()
+    .unwrap()
+});
+
+/// Whether "Error: null" goes on to say something, as in "Error: null value in column".
+fn goes_on(found: &str, rest: &str) -> bool {
+    static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:error|exception):\s").unwrap());
+    static NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?: +|-)([A-Za-z][\w.-]*)( *[:=])?").unwrap());
+    // "errors: 0 in 5 files" is a count, and "error=0 done" is a field.
+    if !SENTENCE.is_match(found) {
+        return false;
+    }
+    NEXT.captures(rest).is_some_and(|next| {
+        let nothing = ["found", "detected", "reported", "occurred"].iter().any(|w| next[1].eq_ignore_ascii_case(w));
+        next.get(2).is_none() && !nothing
+    })
+}
+
+/// Removes phrases that say there was no error.
+fn without_negated(message: &str) -> Cow<'_, str> {
+    NEGATED.replace_all(message, |found: &Captures| {
+        let whole = found.get(0).expect("the whole match");
+        if goes_on(whole.as_str(), &message[whole.end()..]) { whole.as_str().to_string() } else { " ".into() }
+    })
+}
+
+/// CRITICAL written as a level, or the first line of a Go crash. "Found 3 CRITICAL
+/// issues" and "CRITICAL: 0" are not levels.
+static CRITICAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[\s|(-])\[CRITICAL\]|(?:^|[\s|-])CRITICAL(?:\s*\||\t| - |:\s*(?:[^\s\d]|$))|^(?:\d{4}-\d\d-\d\d\S*\s+(?:\d\d:\S+\s+)?(?:[0-9a-f]{8}-[0-9a-f-]{27}\s+)?)?CRITICAL\s|\blevel=(?:critical|CRITICAL)\b|^panic: ",
+    )
     .unwrap()
 });
 
@@ -256,7 +307,24 @@ impl Detector {
         if compiled.is_empty() {
             return Err("Turn on at least one detection rule in Settings.".into());
         }
-        Ok(Self { rules: compiled, aws_filter: aws_filter(rules) })
+        Ok(Self {
+            rules: compiled,
+            aws_filter: aws_filter(rules),
+            error_level: level_rule(rules, "error"),
+            fatal_level: level_rule(rules, "fatal"),
+        })
+    }
+
+    /// What the line's own level makes it, whatever its words are.
+    fn by_level(&self, message: &str, json: Option<&Value>) -> Option<Severity> {
+        match json.and_then(json_level) {
+            Some(Level::Loud(Severity::Fatal)) => return self.fatal_level,
+            Some(Level::Loud(_)) => return self.error_level,
+            Some(Level::Quiet) => return None,
+            None => {}
+        }
+        let header: String = message.lines().next().unwrap_or("").chars().take(110).take_while(|c| *c != '{').collect();
+        self.fatal_level.filter(|_| CRITICAL.is_match(&header))
     }
 
     /// Returns the severity if this event is an error, or `None` if it is noise.
@@ -268,13 +336,15 @@ impl Detector {
             Some(json) if is_metric(json) && !matches!(level, Some(Level::Loud(_))) && !STRONG.is_match(message) => Some(json_message(json)?),
             _ => None,
         };
+        let by_level = self.by_level(message, json);
         let message = said.as_deref().unwrap_or(message);
-        let cleaned = NEGATED.replace_all(message, " ");
+        let cleaned = without_negated(message);
         let matched = self
             .rules
             .iter()
             .filter(|(regex, _)| regex.is_match(&cleaned))
             .map(|(_, severity)| *severity)
+            .chain(by_level)
             .max_by_key(|s| *s as u8)?;
 
         match level {
@@ -308,7 +378,8 @@ mod tests {
     #[test]
     fn aws_filter_uses_only_supported_syntax() {
         let filter = aws_filter(&default_rules()).unwrap();
-        assert!(filter.len() < 400);
+        // Leaves room for rules of your own.
+        assert!(filter.len() < MAX_AWS_FILTER / 2, "{}", filter.len());
         let inner = filter.trim_matches('%');
         assert!(inner.chars().all(|c| c.is_ascii_alphanumeric() || r":_#=@/;,-^$?[]{}|\*+.".contains(c)), "{filter}");
         assert!(!inner.contains(r"\b"));
@@ -352,6 +423,72 @@ mod tests {
         ] {
             assert_eq!(classify(message), Some(severity), "{message}");
             assert!(aws_lets_through(&default_rules(), message), "{message}");
+        }
+    }
+
+    #[test]
+    fn finds_errors_by_their_level_alone() {
+        for (message, severity) in [
+            (r#"{"level":50,"msg":"payment declined"}"#, Severity::Error),
+            (r#"{"level": 60, "msg":"database gone"}"#, Severity::Fatal),
+            (r#"{"level":"CRITICAL","message":"database gone"}"#, Severity::Fatal),
+            ("[CRITICAL]\t2026-01-01T00:00:00.000Z\tabc\tdatabase gone", Severity::Fatal),
+            ("CRITICAL:root:database gone", Severity::Fatal),
+            ("CRITICAL database gone", Severity::Fatal),
+            ("2026-01-01 10:00:00,000 - app - CRITICAL - database gone", Severity::Fatal),
+            ("2026-01-01 10:00:00.000 | CRITICAL | app:run:1 - database gone", Severity::Fatal),
+            ("2026-01-01 10:00:00,000 CRITICAL database gone", Severity::Fatal),
+            ("level=critical msg=\"database gone\"", Severity::Fatal),
+            ("panic: runtime index out of range", Severity::Fatal),
+        ] {
+            assert_eq!(classify(message), Some(severity), "{message}");
+            assert!(aws_lets_through(&default_rules(), message), "{message}");
+        }
+        for message in [
+            "critical path computed",
+            "Found 3 CRITICAL issues",
+            "Total: 4 (HIGH: 4, CRITICAL: 0)",
+            "INFO don't panic: all good",
+            r#"{"level":30,"msg":"critical section entered"}"#,
+            r#"{"note":"2026 - CRITICAL - x"}"#,
+        ] {
+            assert_eq!(classify(message), None, "{message}");
+        }
+    }
+
+    #[test]
+    fn levels_follow_the_error_and_fatal_rules() {
+        let mut rules = default_rules();
+        rules.retain(|r| r.pattern == "Task timed out");
+        let detector = Detector::new(&rules).unwrap();
+        assert!(!detector.aws_filter.as_ref().unwrap().contains("5\\d"));
+        for message in [r#"{"level":50,"msg":"payment declined"}"#, "[CRITICAL] database gone"] {
+            assert_eq!(detector.classify(message, find_json(message).as_ref()), None, "{message}");
+        }
+    }
+
+    #[test]
+    fn long_rules_leave_out_levels_before_needing_a_full_download() {
+        let mut rules = default_rules();
+        rules.push(Rule { pattern: "x".repeat(170), kind: MatchKind::Contains, severity: Severity::Error, enabled: true });
+        let filter = aws_filter(&rules).unwrap();
+        assert!(filter.len() <= MAX_AWS_FILTER && !filter.contains("[Pp][Aa][Nn][Ii][Cc]"));
+    }
+
+    #[test]
+    fn an_error_that_starts_with_a_zero_value_is_kept() {
+        for message in [
+            "error: null value in column \"email\" violates not-null constraint",
+            "Error: None of the brokers responded",
+            "Error: 0 of 3 replicas available",
+        ] {
+            assert_eq!(classify(message), Some(Severity::Error), "{message}");
+        }
+        for message in [
+            "Error: null", "error: none found", "errors: 0 in 5 files", "error: 0, warnings: 2", "error: 0 warnings: 2",
+            "error=null finished", r#"{"error": null, "ok": true}"#, "error: 0\nall done",
+        ] {
+            assert_eq!(classify(message), None, "{message}");
         }
     }
 

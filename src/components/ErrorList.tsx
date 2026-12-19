@@ -64,13 +64,9 @@ interface Props {
   onSelect: (row: ErrorGroup | null) => void;
   /** Moves to a newer (-1) or older (1) event within the selected row. */
   onStep: (by: -1 | 1) => void;
-  /** The only type shown, if there is one. */
-  type: string;
-  /** Absent when there is only one type to show. */
-  onType?: (type: string) => void;
 }
 
-export function ErrorList({ rows, grouped, partial, showDate, needle, selectedKey, onSelect, onStep, type, onType }: Props) {
+export function ErrorList({ rows, grouped, partial, showDate, needle, selectedKey, onSelect, onStep }: Props) {
   const list = useRef<HTMLUListElement>(null);
   const id = useId();
   const [now, setNow] = useState(Date.now);
@@ -126,11 +122,6 @@ export function ErrorList({ rows, grouped, partial, showDate, needle, selectedKe
                 </span>
               )}
             </span>
-            {onType && e.errorType && (
-              <button className="row-action" tabIndex={i === chosen ? 0 : -1} onClick={(c) => { c.stopPropagation(); onType(type ? "" : e.errorType!); }}>
-                {type ? "Show all types" : "Only this type"}
-              </button>
-            )}
             <span className="where" title={e.logGroup}><Path name={e.logGroup} /></span>
             <time className="when" title={formatTime(e.timestampMs)}>{grouped ? ago(e.timestampMs, now) : formatTime(e.timestampMs).slice(showDate ? 5 : 11, 19)}</time>
             {grouped && <span className={count > 1 ? "count many" : "count"} title={`Happened ${count.toLocaleString()}${partial ? " or more" : ""} ${count === 1 && !partial ? "time" : "times"}`}>{count.toLocaleString()}{partial && "+"}</span>}

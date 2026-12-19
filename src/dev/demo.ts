@@ -51,6 +51,7 @@ function step(request: Omit<QueryRequest, "logGroups"> & { logGroup: string; tok
   return {
     events: events.filter((e) => e.raw.toLowerCase().includes(request.search.toLowerCase())),
     token: number < 2 ? String(number + 1) : null,
+    missing: false,
   };
 }
 
@@ -93,9 +94,13 @@ export async function demo(command: string, args: Record<string, any>): Promise<
     case "needs_full_download": return args.rules.some((r: Rule) => r.enabled && r.kind === "regex" && /[()[\]^$]/.test(r.pattern));
     case "search":
       if (args.request.search === "fail") throw 'The sign-in for "staging" has expired. If it uses SSO, run: aws sso login --profile staging';
+      // Acts like a log group that was deleted after being chosen.
+      if (args.request.logGroup === localStorage.getItem("demoGone")) return { events: [], token: null, missing: true };
       return step(args.request);
     case "get_settings": return structuredClone(settings);
-    case "save_settings": settings = args.settings; return;
+    case "save_settings":
+      if (args.settings.rules.some((r: Rule) => r.enabled && !r.pattern.trim())) throw "A detection rule has an empty pattern.";
+      settings = args.settings; return;
     case "default_rules": return structuredClone(rules);
     case "list_saved_queries": return structuredClone(saved);
     case "save_query": {

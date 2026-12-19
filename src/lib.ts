@@ -90,7 +90,7 @@ export function sortEvents(events: ErrorEvent[], { key, descending }: Sort): Err
 
 /** The summary without a level tag or the type, which is shown as the name. */
 export function headline({ summary, errorType }: Pick<ErrorEvent, "summary" | "errorType">): string {
-  let text = summary.replace(/^\[?(ERROR|FATAL)\]?:?\s+/, "");
+  let text = summary.replace(/^\[?(ERROR|FATAL|CRITICAL)\]?:?\s+/, "");
   if (errorType && text.startsWith(`${errorType}:`)) text = text.slice(errorType.length + 1).trim();
   return text === errorType ? "" : text;
 }
@@ -151,6 +151,28 @@ export function groupEvents(events: ErrorEvent[], sort: Sort): ErrorGroup[] {
 export function mergeEvents(current: ErrorEvent[], older: ErrorEvent[]): ErrorEvent[] {
   const seen = new Set(current.map((e) => e.id));
   return [...current, ...older.filter((e) => !seen.has(e.id))];
+}
+
+/** The summary Lambda writes when a request ends, and the problem it names. */
+function reported({ raw }: ErrorEvent): "timeout" | "error" | null {
+  if (!raw.startsWith("REPORT RequestId: ") && !(raw.startsWith("{") && raw.includes('"platform.report"'))) return null;
+  const status = /\bstatus"?\s*:\s*"?(timeout|error)\b/i.exec(raw)?.[1].toLowerCase();
+  return (status as "timeout" | "error" | undefined) ?? null;
+}
+
+/** Leaves out Lambda's end-of-request summary when the failure it repeats is listed too. */
+export function withoutRepeats(events: ErrorEvent[]): ErrorEvent[] {
+  const key = (e: ErrorEvent, status: string) => `${status} ${e.logGroup} ${e.requestId}`;
+  const listed = new Set<string>();
+  for (const e of events) {
+    if (!e.requestId || reported(e)) continue;
+    listed.add(key(e, "error"));
+    if (e.raw.includes("Task timed out after")) listed.add(key(e, "timeout"));
+  }
+  return events.filter((e) => {
+    const status = e.requestId && reported(e);
+    return !status || !listed.has(key(e, status));
+  });
 }
 
 /** A duration, in the largest unit that keeps it readable. */

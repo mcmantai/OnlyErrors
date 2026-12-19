@@ -89,6 +89,8 @@ Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs
 1. CloudWatch filters events with a pattern built from your detection rules. AWS supports only simple regular expressions. If a rule uses groups, character sets or anchors, the app asks before downloading every log line in the range and checking them itself.
 2. The app checks each match again. It drops events logged as info, debug or warning, and phrases like "0 errors", unless there is a traceback or a Lambda timeout. It also drops CloudWatch metrics written as log lines (the embedded metric format), unless the line reports an error itself.
 
+The ERROR and FATAL rules also cover lines logged at that level in another way: numbered levels (50 and 60), `CRITICAL`, and Go's `panic:`. When Lambda's end-of-request summary repeats a failure that is already listed, only the failure is shown. Log groups that no longer exist are skipped, and the app says which.
+
 Rules can be edited in Settings. Saved queries keep their own copy.
 
 Repeats of one error are shown as a single row with a count. Two errors are the same when their log group, severity, type, message and failing code line match, ignoring IDs, numbers and times. Counts cover what has been searched so far; a "+" means there is more of the time range left to search.

@@ -73,6 +73,8 @@ export interface QueryRequest {
 export interface SearchStep {
   events: Omit<ErrorEvent, "accountId" | "fingerprint">[];
   token: string | null;
+  /** The log group no longer exists. */
+  missing: boolean;
 }
 
 export interface RequestLine {

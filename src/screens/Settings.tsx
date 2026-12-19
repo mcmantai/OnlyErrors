@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { api } from "../api";
 import { RulesEditor } from "../components/RulesEditor";
 import { Icon } from "../components/Icon";
@@ -7,7 +7,16 @@ import { Menu } from "../components/Menu";
 import { regionOptions } from "../regions";
 import type { Profile, Settings } from "../types";
 
-export function SettingsScreen({ settings, profiles, onSave, onBack }: { onBack: () => void; settings: Settings; profiles: Profile[]; onSave: (s: Settings) => void }) {
+interface Props {
+  settings: Settings;
+  profiles: Profile[];
+  onSave: (settings: Settings) => void;
+  onBack: () => void;
+  /** Holds a way to save while there are unsaved changes, so leaving can offer it. */
+  unsaved: RefObject<(() => Promise<boolean>) | null>;
+}
+
+export function SettingsScreen({ settings, profiles, onSave, onBack, unsaved }: Props) {
   const [draft, setDraft] = useState(settings);
   const [status, setStatus] = useState<{ bad: boolean; text: string } | null>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
@@ -18,10 +27,17 @@ export function SettingsScreen({ settings, profiles, onSave, onBack }: { onBack:
       await api.saveSettings(draft);
       onSave(draft);
       setStatus({ bad: false, text: "Saved" });
+      return true;
     } catch (e) {
       setStatus({ bad: true, text: errorText(e) });
+      return false;
     }
   };
+
+  useEffect(() => {
+    unsaved.current = dirty ? save : null;
+    return () => { unsaved.current = null; };
+  });
 
   return (
     <main className="page">

@@ -13,7 +13,7 @@ static HEADER_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:\[[A-Z]+\]\s+)?\d{4}-\d\d-\d\dT[\d:.]+Z\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b").unwrap()
 });
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\[[A-Z]+\]\s+)?\d{4}-\d\d-\d\d[T ][\d:.,]+Z?\s+(?:[0-9a-f]{8}-[0-9a-f-]{27}\s+)?(?:(?:ERROR|FATAL|WARN|INFO|DEBUG)\s+)?").unwrap()
+    Regex::new(r"^(?:\[[A-Z]+\]\s+)?\d{4}-\d\d-\d\d[T ][\d:.,]+Z?\s+(?:[0-9a-f]{8}-[0-9a-f-]{27}\s+)?(?:(?:ERROR|FATAL|CRITICAL|WARN|INFO|DEBUG)\s+)?").unwrap()
 });
 static FRAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?m)^\s+at \S|^\s+File ".+", line \d+|^\s*Caused by: |^goroutine \d+ "#).unwrap());

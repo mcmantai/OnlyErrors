@@ -1,7 +1,9 @@
 mod aws;
 mod detect;
+mod machines;
 mod parse;
 mod profiles;
+mod request;
 mod store;
 mod update;
 
@@ -10,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use store::{SavedQuery, Settings, Store};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 type Db<'a> = State<'a, Mutex<Store>>;
 
@@ -30,6 +33,33 @@ async fn list_log_groups(profile: String, region: String, pattern: Option<String
 #[tauri::command]
 async fn search(request: aws::SearchRequest) -> Result<aws::SearchStep, String> {
     aws::search(request).await
+}
+
+#[tauri::command]
+async fn request_logs(request: aws::LinesRequest) -> Result<request::RequestLogs, String> {
+    aws::request_logs(request).await
+}
+
+#[tauri::command]
+async fn state_machines(profile: String, region: String) -> Result<aws::Machines, String> {
+    aws::state_machines(&profile, &region).await
+}
+
+/// Opens a state machine in the AWS console. Only a well-formed ARN is accepted,
+/// so the address is always the console's.
+#[tauri::command]
+fn open_state_machine(app: AppHandle, arn: String) -> Result<(), String> {
+    let parts: Vec<_> = arn.split(':').collect();
+    let plain = |s: &str, extra: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    let url = match parts[..] {
+        ["arn", "aws", "states", region, account, "stateMachine", name]
+            if plain(region, "-") && plain(account, "") && plain(name, "-_.+=@!") =>
+        {
+            format!("https://{region}.console.aws.amazon.com/states/home?region={region}#/statemachines/view/{arn}")
+        }
+        _ => return Err("This state machine can't be opened from here.".into()),
+    };
+    app.opener().open_url(url, None::<&str>).map_err(|_| "Couldn't open your browser.".into())
 }
 
 /// True when AWS can't pre-filter with these rules, so every log line in the
@@ -100,6 +130,9 @@ pub fn run() {
             list_profiles,
             list_log_groups,
             search,
+            request_logs,
+            state_machines,
+            open_state_machine,
             needs_full_download,
             get_settings,
             save_settings,

@@ -1,5 +1,7 @@
 import { expect, test } from "vitest";
-import { fingerprint, groupEvents, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
+import { clampWidth } from "./components/Divider";
+import { meaning } from "./explain";
+import { fingerprint, groupEvents, nearby, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv } from "./lib";
 import type { ErrorEvent } from "./types";
 
 const event = (over: Partial<ErrorEvent>): ErrorEvent => ({
@@ -66,4 +68,37 @@ test("groups hold every event, newest first, and sort by count", () => {
   expect(keys("count", true)).toEqual(["x", "y", "z"]);
   expect(keys("count", false)).toEqual(["y", "z", "x"]);
   expect(groupEvents(events, { key: "count", descending: true })[0].events.map((e) => e.id)).toEqual(["b", "a"]);
+});
+
+test("common AWS errors get a plain meaning, others get none", () => {
+  const of = (raw: string, errorType: string | null = null) => meaning({ raw, errorType });
+  expect(of("An error occurred (ConditionalCheckFailedException) when calling the ExecuteStatement operation", "ConditionalCheckFailedException")).toContain("DynamoDB refused");
+  expect(of("botocore.exceptions.ClientError: An error occurred (AccessDenied) when calling", "botocore.exceptions.ClientError")).toContain("permission");
+  expect(of("x", "Runtime.ImportModuleError")).toContain("load the code");
+  expect(of("KeyError: 'id'", "KeyError")).toBeNull();
+  expect(of("ValidationError: bad form", "ValidationError")).toBeNull();
+  expect(of("nothing")).toBeNull();
+});
+
+test("a long request is shortened around its error", () => {
+  const line = (i: number) => ({ id: String(i), timestampMs: i, raw: "", text: "", json: null, severity: null, current: i === 50 });
+  const shown = nearby(Array.from({ length: 100 }, (_, i) => line(i))).map((l) => Number(l.id));
+  expect([shown[0], shown[1], shown.at(-2), shown.at(-1), shown.length]).toEqual([0, 42, 58, 99, 19]);
+  expect(nearby([line(1), line(50)])).toHaveLength(2);
+});
+
+test("durations", () => {
+  expect([412.4, 30_010, 125_000].map(seconds)).toEqual(["412 ms", "30.0 s", "2 min 5 s"]);
+});
+
+test("the panel and the results both stay usable", () => {
+  expect(clampWidth(50, 1000)).toBe(50);
+  expect(clampWidth(99, 1000)).toBe(72);
+  expect(clampWidth(1, 1000)).toBe(34);
+});
+
+test("a span names its day once", () => {
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 4, 5).getTime();
+  expect(span(at(18, 21), at(18, 23))).toBe("12-18 21:04:05 to 23:04:05");
+  expect(span(at(17, 21), at(18, 2))).toBe("12-17 21:04:05 to 12-18 02:04:05");
 });

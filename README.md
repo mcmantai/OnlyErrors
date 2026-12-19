@@ -45,22 +45,40 @@ Press ⌘K (Ctrl+K elsewhere) for the command palette. It runs any action or sav
 
 OnlyErrors reads profile names from `~/.aws/config` and `~/.aws/credentials`, and the AWS SDK resolves credentials, including SSO. For an SSO profile, sign in first with `aws sso login --profile NAME`. Profiles that prompt for an MFA code are not supported.
 
-The app can call two operations. A guard on the AWS client blocks everything else before a request is built (`src-tauri/src/aws.rs`). This is the IAM policy it needs:
+The app can call four operations, all of them read-only. A guard on the AWS client blocks everything else before a request is built (`src-tauri/src/aws.rs`). This is the IAM policy it needs:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [{
     "Effect": "Allow",
-    "Action": ["logs:DescribeLogGroups", "logs:FilterLogEvents"],
+    "Action": [
+      "logs:DescribeLogGroups",
+      "logs:FilterLogEvents",
+      "states:ListStateMachines",
+      "states:DescribeStateMachine"
+    ],
     "Resource": "*"
   }]
 }
 ```
 
+The two `states` permissions are optional. They let the app show which Step Functions state machines use a Lambda function. Without them, everything else still works.
+
+## Error details
+
+Click an error to see what it means, when it's a common AWS or Lambda error, and its stack trace. For Lambda functions you also get:
+
+- **State machine:** the state machines in the region that run the function, and the steps before and after it. This comes from their definitions, so it doesn't prove that a state machine started this particular request.
+- **This request:** every log line from the same request, with its errors marked, how long it ran and the memory it used. It starts collapsed. JSON lines show only their message until you choose Show all.
+
+These load when you open an error and are kept in memory only.
+
+Drag the panel's left edge to change its width, or double-click the edge to reset it.
+
 ## Cost
 
-Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs Insights does charge per GB scanned, so the app doesn't use it and the guard blocks it. AWS's normal data transfer rates apply to what is downloaded, which is only the lines that match your rules. Searching very large log groups or long time ranges can be slow; you can stop at any time and continue later.
+Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs Insights does charge per GB scanned, so the app doesn't use it and the guard blocks it. AWS's normal data transfer rates apply to what is downloaded, which is the lines that match your rules and the lines of each request you open. Looking up state machines only reads their definitions; AWS charges for running them, which the app can't do. Searching very large log groups or long time ranges can be slow; you can stop at any time and continue later.
 
 ## How errors are found
 

@@ -1,6 +1,9 @@
-import type { ReactNode } from "react";
-import { formatTime } from "../lib";
-import type { ErrorEvent } from "../types";
+import { useEffect, useState, type ReactNode } from "react";
+import { useRequestLogs } from "../context";
+import { meaning } from "../explain";
+import { formatTime, span } from "../lib";
+import type { ErrorEvent, QueryRequest } from "../types";
+import { Request, StateMachines } from "./Context";
 import { Copy } from "./Copy";
 import { Icon } from "./Icon";
 
@@ -49,6 +52,8 @@ function headline({ summary, errorType }: ErrorEvent): string {
 }
 
 interface Props {
+  /** The search that found the error. */
+  request: QueryRequest;
   event: ErrorEvent;
   /** Every occurrence of this error, newest first. */
   events: ErrorEvent[];
@@ -57,12 +62,24 @@ interface Props {
   onClose: () => void;
 }
 
-export function Detail({ event, events, partial, onStep, onClose }: Props) {
+/** The parts that only a Lambda function's logs can give. */
+function LambdaContext({ request, event, onRequestId }: { request: QueryRequest; event: ErrorEvent; onRequestId: (id: string | null) => void }) {
+  const logs = useRequestLogs(request.profile, event, request.rules);
+  // Kept here so it stays open while stepping through occurrences.
+  const [open, setOpen] = useState(false);
+  const id = logs.value?.requestId ?? null;
+  useEffect(() => onRequestId(id), [id, event.id]);
+  return <><StateMachines profile={request.profile} event={event} /><Request key={event.id} logs={logs} event={event} open={open} onOpen={setOpen} /></>;
+}
+
+export function Detail({ request, event, events, partial, onStep, onClose }: Props) {
   const index = events.indexOf(event);
+  const [foundId, setFoundId] = useState<string | null>(null);
+  const means = meaning(event);
   const facts: [string, string | null][] = [
     ["Time", formatTime(event.timestampMs)],
     ["Function", event.lambdaFunction],
-    ["Request ID", event.requestId],
+    ["Request ID", event.requestId ?? foundId],
     ["Log group", event.logGroup],
     ["Log stream", event.logStream],
     ["Region", event.region],
@@ -79,26 +96,35 @@ export function Detail({ event, events, partial, onStep, onClose }: Props) {
         <div className="occurrences">
           <p>
             <strong>{events.length.toLocaleString()}{partial && "+"} times</strong>
-            <span>{formatTime(events.at(-1)!.timestampMs).slice(5, 19)} to {formatTime(events[0].timestampMs).slice(5, 19)}</span>
+            <span>{span(events.at(-1)!.timestampMs, events[0].timestampMs)}</span>
           </p>
-          <button className="quiet square newer" disabled={index === 0} onClick={() => onStep(-1)} aria-label="Newer occurrence" title="Newer (←)"><Icon name="chevron" /></button>
-          <span className="position" aria-live="polite">{(index + 1).toLocaleString()} of {events.length.toLocaleString()}</span>
-          <button className="quiet square older" disabled={index === events.length - 1} onClick={() => onStep(1)} aria-label="Older occurrence" title="Older (→)"><Icon name="chevron" /></button>
+          <div className="stepper">
+            <button className="quiet square newer" disabled={index === 0} onClick={() => onStep(-1)} aria-label="Newer occurrence" title="Newer (←)"><Icon name="chevron" /></button>
+            <span className="position" aria-live="polite">{(index + 1).toLocaleString()} of {events.length.toLocaleString()}</span>
+            <button className="quiet square older" disabled={index === events.length - 1} onClick={() => onStep(1)} aria-label="Older occurrence" title="Older (→)"><Icon name="chevron" /></button>
+          </div>
         </div>
       )}
       <div className="detail-body">
         <h2>{event.errorType ?? headline(event)}</h2>
         {event.errorType && <p className="headline">{headline(event)}</p>}
+        {means && <p className="meaning">{means}</p>}
         {event.stackTrace && (
           <Section title="Stack trace" action={<Copy text={event.stackTrace} label="Copy stack trace" />}><Trace text={event.stackTrace} /></Section>
         )}
+        {event.lambdaFunction && <LambdaContext request={request} event={event} onRequestId={setFoundId} />}
         {event.json && (
-          <Section title="JSON" action={<Copy text={event.json} label="Copy JSON" />}><Json text={event.json} /></Section>
+          <Section title="JSON" open={!event.lambdaFunction} action={<Copy text={event.json} label="Copy JSON" />}><Json text={event.json} /></Section>
         )}
-        <Section title="Raw event" open={!event.stackTrace && !event.json} action={<Copy text={event.raw} label="Copy raw" />}>{event.raw}</Section>
-        <dl>
-          {facts.map(([name, value]) => value && <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
-        </dl>
+        <Section title="Raw event" open={!event.stackTrace && !event.json && !event.lambdaFunction} action={<Copy text={event.raw} label="Copy raw" />}>{event.raw}</Section>
+        <section className="section">
+          <details open={!event.lambdaFunction}>
+            <summary><Icon name="chevron" /><h3>Details</h3></summary>
+            <dl>
+              {facts.map(([name, value]) => value && <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
+            </dl>
+          </details>
+        </section>
       </div>
     </aside>
   );

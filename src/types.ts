@@ -68,6 +68,52 @@ export interface SearchStep {
   token: string | null;
 }
 
+export interface RequestLine {
+  id: string;
+  timestampMs: number;
+  raw: string;
+  /** The message without its timestamp and request ID, or a JSON line's message. */
+  text: string;
+  /** All of a JSON line, when `text` is only its message. */
+  json: string | null;
+  severity: Severity | null;
+  /** The error the lines were loaded for. */
+  current: boolean;
+}
+
+/** Every log line of one Lambda request, oldest first. */
+export interface RequestLogs {
+  requestId: string | null;
+  lines: RequestLine[];
+  report: { durationMs: number | null; memoryUsedMb: number | null; memorySizeMb: number | null; status: string | null } | null;
+  foundStart: boolean;
+}
+
+export interface LinesRequest {
+  profile: string;
+  region: string;
+  logGroup: string;
+  logStream: string;
+  id: string;
+  timestampMs: number;
+  rules: Rule[];
+}
+
+export interface MachineStep {
+  name: string;
+  function: string;
+  /** The Map or Parallel step this one is inside. */
+  parent: string | null;
+  before: string[];
+  after: string[];
+  onFailure: string[];
+}
+
+export interface Machines {
+  machines: { name: string; arn: string; steps: MachineStep[] }[];
+  unchecked: number;
+}
+
 /** A log group that still has some of the time range left to search. */
 export interface Pending {
   logGroup: string;

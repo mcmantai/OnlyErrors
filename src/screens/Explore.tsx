@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { api } from "../api";
 import type { Draft, Results } from "../App";
 import { Icon } from "../components/Icon";
 import { Detail } from "../components/Detail";
+import { Divider, savedWidth } from "../components/Divider";
 import { ErrorTable } from "../components/ErrorTable";
 import { LogGroupPicker } from "../components/LogGroupPicker";
 import { Menu } from "../components/Menu";
@@ -56,6 +57,7 @@ export function Explore(props: Props) {
   const [rows, setRows] = useState(ROWS);
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [detailWidth, setDetailWidth] = useState(savedWidth);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const request = results?.request;
@@ -186,7 +188,7 @@ export function Explore(props: Props) {
         </div>
       )}
 
-      <div className={selected ? "split" : "split closed"}>
+      <div className={selected ? "split" : "split closed"} style={{ "--detail": `${detailWidth}%` } as CSSProperties}>
         <div className="results">
           {visible.length > 0 ? (
             <>
@@ -202,7 +204,8 @@ export function Explore(props: Props) {
             <Empty {...props} filtered={events.length > 0} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
           )}
         </div>
-        {row && selected && <Detail key={row.key} event={selected} events={row.events} partial={partial} onStep={step} onClose={() => setSelectedId(null)} />}
+        {selected && <Divider width={detailWidth} onChange={setDetailWidth} />}
+        {row && selected && results && <Detail key={row.key} request={results.request} event={selected} events={row.events} partial={partial} onStep={step} onClose={() => setSelectedId(null)} />}
       </div>
 
       {saving && <SaveDialog {...props} onClose={() => setSaving(false)} />}

@@ -3,9 +3,11 @@
 
 use crate::{
     detect::{Detector, Severity},
+    machines::{self, Machine},
     parse,
+    request::{self, Raw, RequestLogs},
 };
-use aws_config::{profile::ProfileFileCredentialsProvider, provider_config::ProviderConfig, Region};
+use aws_config::{SdkConfig, profile::ProfileFileCredentialsProvider, provider_config::ProviderConfig, Region};
 use aws_sdk_cloudwatchlogs::{
     config::{retry::RetryConfig, Intercept},
     error::DisplayErrorContext,
@@ -20,17 +22,26 @@ use aws_smithy_runtime_api::{
     },
 };
 use aws_smithy_types::config_bag::ConfigBag;
+use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-/// Both calls are read-only and have no per-GB scan charge. Logs Insights
+/// These calls are read-only and have no per-GB scan charge. Logs Insights
 /// (StartQuery) does, so it is deliberately left out.
-const ALLOWED: [&str; 2] = ["DescribeLogGroups", "FilterLogEvents"];
+const ALLOWED: [&str; 4] = ["DescribeLogGroups", "FilterLogEvents", "ListStateMachines", "DescribeStateMachine"];
+const LOGS_ACCESS: &str = "logs:DescribeLogGroups and logs:FilterLogEvents";
+const STATES_ACCESS: &str = "states:ListStateMachines and states:DescribeStateMachine";
 const MAX_LISTED_GROUPS: usize = 1000;
 /// Each search call returns after about this long, so results appear as they are
 /// found and the search can be stopped between calls.
 const STEP: Duration = Duration::from_millis(1200);
 const STEP_EVENTS: usize = 1000;
+/// The longest a Lambda request can run.
+const MAX_REQUEST_MS: i64 = 15 * 60 * 1000;
+/// Limits for finding one end of a request in a busy stream.
+const REQUEST_LINES: usize = 2000;
+const REQUEST_WAIT: Duration = Duration::from_secs(8);
+const MAX_MACHINES: usize = 500;
 /// AWS can only return newest events first for ranges starting in 2024 or later.
 const NEWEST_FIRST_SINCE_MS: i64 = 1_704_067_200_000;
 
@@ -58,7 +69,7 @@ impl Intercept for ReadOnlyGuard {
     }
 }
 
-async fn client(profile: &str, region: &str) -> Client {
+async fn config(profile: &str, region: &str) -> SdkConfig {
     let region = Region::new(region.to_string());
     // Named explicitly because the default chain prefers AWS_* environment
     // variables, which could silently query a different account.
@@ -66,12 +77,16 @@ async fn client(profile: &str, region: &str) -> Client {
         .configure(&ProviderConfig::default().with_region(Some(region.clone())))
         .profile_name(profile)
         .build();
-    let shared = aws_config::from_env()
+    aws_config::from_env()
         .profile_name(profile)
         .region(region)
         .credentials_provider(credentials)
         .load()
-        .await;
+        .await
+}
+
+async fn client(profile: &str, region: &str) -> Client {
+    let shared = config(profile, region).await;
     Client::from_conf(
         aws_sdk_cloudwatchlogs::config::Builder::from(&shared)
             .interceptor(ReadOnlyGuard)
@@ -81,7 +96,7 @@ async fn client(profile: &str, region: &str) -> Client {
     )
 }
 
-fn explain<E: std::error::Error>(error: E, profile: &str) -> String {
+fn explain<E: std::error::Error>(error: E, profile: &str, needs: &str) -> String {
     let detail = DisplayErrorContext(&error).to_string();
     let has = |words: &[&str]| words.iter().any(|w| detail.contains(w));
     if has(&["ExpiredToken", "UnauthorizedException", "token has expired", "token is expired", "InvalidGrant", "SourceExpired", "SSO token", "sso login"]) {
@@ -89,7 +104,7 @@ fn explain<E: std::error::Error>(error: E, profile: &str) -> String {
     }
     if has(&["AccessDenied", "not authorized"]) {
         return format!(
-            "\"{profile}\" isn't allowed to do this. It needs logs:DescribeLogGroups and logs:FilterLogEvents."
+            "\"{profile}\" isn't allowed to do this. It needs {needs}."
         );
     }
     if has(&["UnrecognizedClient", "InvalidClientTokenId", "InvalidSignature"]) {
@@ -99,7 +114,7 @@ fn explain<E: std::error::Error>(error: E, profile: &str) -> String {
         return format!("No usable credentials were found for \"{profile}\". Check ~/.aws/config and ~/.aws/credentials.");
     }
     if has(&["LimitExceeded", "Throttling"]) {
-        return "CloudWatch is limiting requests for this account. Wait a moment and try again.".into();
+        return "AWS is limiting requests for this account. Wait a moment and try again.".into();
     }
     if has(&["dispatch failure", "DispatchFailure", "timed out", "TimeoutError"]) {
         return "Couldn't reach AWS. Check your connection and the selected region.".into();
@@ -126,7 +141,7 @@ pub async fn list_log_groups(profile: &str, region: &str, pattern: Option<String
     let mut truncated = false;
     let mut account_id = None;
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|e| explain(e, profile))?;
+        let page = page.map_err(|e| explain(e, profile, LOGS_ACCESS))?;
         if account_id.is_none() {
             // arn:aws:logs:region:account-id:log-group:name
             account_id = page.log_groups().iter().find_map(|g| g.arn()?.split(':').nth(4).map(str::to_string));
@@ -207,7 +222,7 @@ async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchSt
             .set_next_token(token.clone())
             .send()
             .await
-            .map_err(|e| explain(e, &request.profile))?;
+            .map_err(|e| explain(e, &request.profile, LOGS_ACCESS))?;
         events.extend(page.events().iter().filter_map(|e| read_event(e, &request, &needle, &detector)));
         // A repeated token would loop forever.
         let next = page.next_token.filter(|t| token.as_ref() != Some(t));
@@ -243,6 +258,158 @@ fn read_event(event: &FilteredLogEvent, request: &SearchRequest, needle: &str, d
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinesRequest {
+    profile: String,
+    region: String,
+    log_group: String,
+    log_stream: String,
+    /// The error's ID and time.
+    id: String,
+    timestamp_ms: i64,
+    rules: Vec<crate::detect::Rule>,
+}
+
+/// Every log line of the Lambda request that logged this error.
+pub async fn request_logs(request: LinesRequest) -> Result<RequestLogs, String> {
+    let client = client(&request.profile, &request.region).await;
+    request_logs_with(&client, request).await
+}
+
+async fn request_logs_with(client: &Client, request: LinesRequest) -> Result<RequestLogs, String> {
+    let detector = Detector::new(&request.rules)?;
+    let event_id = request.id.rsplit(' ').next().unwrap_or("");
+    let at = request.timestamp_ms;
+
+    // Oldest first from the error's own millisecond, so lines that share it stay in order.
+    let mut lines = read_lines(client, &request, at, at + MAX_REQUEST_MS, true, |found| {
+        found.iter().position(|l| l.id == event_id).is_some_and(|i| found[i + 1..].iter().any(|l| request::is_end(&l.raw)))
+    })
+    .await?;
+    let mut current = lines.iter().position(|l| l.id == event_id).ok_or("This error is no longer in CloudWatch.")?;
+
+    if !lines[..=current].iter().any(|l| request::is_start(&l.raw)) {
+        let mut before = read_lines(client, &request, at - MAX_REQUEST_MS, at - 1, false, |found| {
+            found.iter().any(|l| request::is_start(&l.raw))
+        })
+        .await?;
+        if newest_first(at - MAX_REQUEST_MS) {
+            before.reverse();
+        }
+        current += before.len();
+        before.append(&mut lines);
+        lines = before;
+    }
+    Ok(request::assemble(&lines, current, &detector))
+}
+
+fn newest_first(start_ms: i64) -> bool {
+    start_ms >= NEWEST_FIRST_SINCE_MS
+}
+
+/// Reads one log stream until `done`, the end of the range or a limit.
+async fn read_lines(
+    client: &Client,
+    request: &LinesRequest,
+    start_ms: i64,
+    end_ms: i64,
+    from_head: bool,
+    done: impl Fn(&[Raw]) -> bool,
+) -> Result<Vec<Raw>, String> {
+    let began = Instant::now();
+    let mut lines = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let page = client
+            .filter_log_events()
+            .log_group_name(&request.log_group)
+            .log_stream_names(&request.log_stream)
+            .start_time(start_ms)
+            .end_time(end_ms)
+            .set_start_from_head((!from_head && newest_first(start_ms)).then_some(false))
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| explain(e, &request.profile, LOGS_ACCESS))?;
+        lines.extend(page.events().iter().filter_map(|e| {
+            Some(Raw { id: e.event_id()?.to_string(), timestamp_ms: e.timestamp()?, raw: parse::normalize(e.message()?) })
+        }));
+        let next = page.next_token.filter(|t| token.as_ref() != Some(t));
+        token = next;
+        if token.is_none() || done(&lines) || lines.len() >= REQUEST_LINES || began.elapsed() >= REQUEST_WAIT {
+            return Ok(lines);
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Machines {
+    /// Those with a step that runs a Lambda function.
+    machines: Vec<Machine>,
+    /// Machines that may run a function this couldn't see.
+    unchecked: usize,
+}
+
+/// Reads the definition of every state machine in the region.
+pub async fn state_machines(profile: &str, region: &str) -> Result<Machines, String> {
+    let shared = config(profile, region).await;
+    let client = aws_sdk_sfn::Client::from_conf(
+        aws_sdk_sfn::config::Builder::from(&shared)
+            .interceptor(ReadOnlyGuard)
+            .retry_config(aws_sdk_sfn::config::retry::RetryConfig::standard().with_max_attempts(8))
+            .build(),
+    );
+    state_machines_with(&client, profile).await
+}
+
+async fn state_machines_with(client: &aws_sdk_sfn::Client, profile: &str) -> Result<Machines, String> {
+    let mut pages = client.list_state_machines().into_paginator().send();
+    let mut listed = Vec::new();
+    while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| explain(e, profile, STATES_ACCESS))?;
+        listed.extend(page.state_machines().iter().map(|m| (m.name().to_string(), m.state_machine_arn().to_string())));
+    }
+    let mut unchecked = listed.len().saturating_sub(MAX_MACHINES);
+    listed.truncate(MAX_MACHINES);
+
+    let described: Vec<_> = stream::iter(listed)
+        .map(|(name, arn)| async move {
+            let result = client.describe_state_machine().state_machine_arn(&arn).send().await;
+            (name, arn, result)
+        })
+        .buffer_unordered(5)
+        .collect()
+        .await;
+
+    let total = described.len();
+    let mut machines = Vec::new();
+    let (mut failed, mut failure) = (0, None);
+    for (name, arn, result) in described {
+        match result {
+            Err(e) => {
+                failed += 1;
+                failure.get_or_insert_with(|| explain(e, profile, STATES_ACCESS));
+            }
+            Ok(machine) => match machines::lambda_steps(machine.definition()) {
+                None => unchecked += 1,
+                Some(found) => {
+                    unchecked += usize::from(found.dynamic);
+                    if !found.steps.is_empty() {
+                        machines.push(Machine { name, arn, steps: found.steps });
+                    }
+                }
+            },
+        }
+    }
+    if let Some(failure) = failure.filter(|_| failed == total) {
+        return Err(failure);
+    }
+    machines.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(Machines { machines, unchecked: unchecked + failed })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +442,72 @@ mod tests {
         assert!(blocked(&error), "Insights costs money, so it must stay blocked");
         let error = client.describe_log_groups().send().await.unwrap_err();
         assert!(!blocked(&error), "a permitted read must reach the network: {}", DisplayErrorContext(&error));
+    }
+
+    #[tokio::test]
+    async fn guard_blocks_running_and_changing_state_machines() {
+        let blocked = |e: &dyn std::error::Error| DisplayErrorContext(e).to_string().contains("read-only and blocked");
+        let client = offline_states("http://127.0.0.1:1");
+        let arn = "arn:aws:states:us-east-1:123456789012:stateMachine:x";
+        assert!(blocked(&client.start_execution().state_machine_arn(arn).send().await.unwrap_err()));
+        assert!(blocked(&client.delete_state_machine().state_machine_arn(arn).send().await.unwrap_err()));
+        assert!(blocked(&client.update_state_machine().state_machine_arn(arn).send().await.unwrap_err()));
+        assert!(!blocked(&client.list_state_machines().send().await.unwrap_err()));
+    }
+
+    fn offline_states(url: &str) -> aws_sdk_sfn::Client {
+        aws_sdk_sfn::Client::from_conf(
+            aws_sdk_sfn::Config::builder()
+                .behavior_version(aws_sdk_sfn::config::BehaviorVersion::latest())
+                .region(aws_sdk_sfn::config::Region::new("us-east-1"))
+                .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+                .retry_config(aws_sdk_sfn::config::retry::RetryConfig::disabled())
+                .endpoint_url(url)
+                .interceptor(ReadOnlyGuard)
+                .build(),
+        )
+    }
+
+    #[tokio::test]
+    async fn finds_the_machine_that_runs_a_function() {
+        let (url, server) = stub(vec![
+            r#"{"stateMachines":[{"stateMachineArn":"arn:aws:states:us-east-1:123456789012:stateMachine:sync","name":"sync","type":"STANDARD","creationDate":1.0}]}"#,
+            r#"{"stateMachineArn":"arn:aws:states:us-east-1:123456789012:stateMachine:sync","name":"sync","roleArn":"r","type":"STANDARD","creationDate":1.0,"definition":"{\"StartAt\":\"Pay\",\"States\":{\"Pay\":{\"Type\":\"Task\",\"Resource\":\"arn:aws:lambda:us-east-1:123456789012:function:pay\",\"End\":true}}}"}"#,
+        ]);
+        let found = state_machines_with(&offline_states(&url), "test").await.unwrap();
+        assert_eq!((found.machines[0].name.as_str(), found.machines[0].steps[0].function.as_str()), ("sync", "pay"));
+        assert_eq!(found.unchecked, 0);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn loads_the_whole_request_around_an_error() {
+        let (url, server) = stub(vec![
+            // From the error onwards. The first line shares its millisecond.
+            r#"{"events":[{"eventId":"4","timestamp":1767225600300,"message":"INFO same time"},{"eventId":"5","timestamp":1767225600300,"message":"ERROR boom"}],"nextToken":"n"}"#,
+            r#"{"events":[{"eventId":"6","timestamp":1767225600400,"message":"REPORT RequestId: x\tDuration: 400.00 ms"},{"eventId":"7","timestamp":1767225600500,"message":"START RequestId: y"}],"nextToken":"more"}"#,
+            // Before it, newest first.
+            r#"{"events":[{"eventId":"3","timestamp":1767225600100,"message":"INFO loading"},{"eventId":"2","timestamp":1767225600000,"message":"START RequestId: x"},{"eventId":"1","timestamp":1767225590000,"message":"ERROR old"}],"nextToken":"older"}"#,
+        ]);
+        let client = Client::from_conf(offline().config().to_builder().endpoint_url(url).build());
+        let request = LinesRequest {
+            profile: "test".into(),
+            region: "us-east-1".into(),
+            log_group: "/aws/lambda/pay".into(),
+            log_stream: "s".into(),
+            id: "/aws/lambda/pay 5".into(),
+            timestamp_ms: 1_767_225_600_300,
+            rules: default_rules(),
+        };
+        let logs = serde_json::to_value(request_logs_with(&client, request).await.unwrap()).unwrap();
+        let ids: Vec<_> = logs["lines"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["2", "3", "4", "5", "6"]);
+        assert_eq!(logs["lines"][3]["current"], true);
+        assert_eq!(logs["report"]["durationMs"], 400.0);
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0]["logStreamNames"][0], "s");
+        assert!(requests[0].get("filterPattern").is_none());
+        assert_eq!(requests[2]["startFromHead"], false);
     }
 
     /// Serves the given responses in order on a local port and returns the requests.

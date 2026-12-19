@@ -38,7 +38,8 @@ pub fn find_json(message: &str) -> Option<Value> {
         .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
 }
 
-/// Looks for the first of `keys` at the top level, then in nested objects.
+/// Looks for the first of `keys` at the top level, then in nested objects. Some
+/// loggers write "Message" rather than "message", so capitals don't matter.
 fn lookup<'a>(json: &'a Value, keys: &[&str], depth: u8) -> Option<&'a Value> {
     let object = json.as_object()?;
     let present = |v: &&Value| match v {
@@ -47,7 +48,7 @@ fn lookup<'a>(json: &'a Value, keys: &[&str], depth: u8) -> Option<&'a Value> {
         Value::Array(a) => !a.is_empty(),
         _ => true,
     };
-    if let Some(value) = keys.iter().filter_map(|k| object.get(*k)).find(present) {
+    if let Some(value) = keys.iter().flat_map(|k| object.iter().filter(move |(name, _)| name.eq_ignore_ascii_case(k)).map(|(_, v)| v)).find(present) {
         return Some(value);
     }
     if depth == 0 {
@@ -122,19 +123,40 @@ pub fn error_type(message: &str, json: Option<&Value>) -> Option<String> {
     ERROR_TYPE.captures(message).map(|c| c[1].to_string())
 }
 
+/// What a JSON log line says, without its other fields.
+fn json_message(json: &Value) -> Option<String> {
+    let text = ["errorMessage", "message", "msg", "error", "err"]
+        .iter()
+        .find_map(|k| lookup(json, &[k], 2).and_then(Value::as_str))?;
+    let kind = lookup(json, &["errorType"], 1).and_then(Value::as_str);
+    Some(match kind {
+        Some(kind) if !text.contains(kind) => format!("{kind}: {text}"),
+        _ => text.to_string(),
+    })
+}
+
+/// What a message with JSON in it says, keeping any text in front of the JSON.
+pub fn message_text(message: &str, json: &Value) -> Option<String> {
+    Some(with_prefix(message, " ", &json_message(json)?))
+}
+
+/// Every field of the JSON in a message, one to a line.
+pub fn json_fields(message: &str, json: &Value) -> Option<String> {
+    Some(with_prefix(message, "\n", &serde_json::to_string_pretty(json).ok()?))
+}
+
+fn with_prefix(message: &str, gap: &str, text: &str) -> String {
+    let before = message.find('{').map_or("", |start| &message[..start]);
+    match HEADER.replace(before, "").trim() {
+        // The Node.js runtime's own labels add nothing to the error after them.
+        "" | "Invoke Error" | "Uncaught Exception" | "Unhandled Promise Rejection" => text.to_string(),
+        prefix => format!("{prefix}{gap}{text}"),
+    }
+}
+
 /// One line for the results table, without the timestamp and request ID header.
 pub fn summary(message: &str, json: Option<&Value>) -> String {
-    let from_json = json.and_then(|j| {
-        let text = ["errorMessage", "message", "msg", "error", "err"]
-            .iter()
-            .find_map(|k| lookup(j, &[k], 2).and_then(Value::as_str))?;
-        let kind = lookup(j, &["errorType"], 1).and_then(Value::as_str);
-        Some(match kind {
-            Some(kind) if !text.contains(kind) => format!("{kind}: {text}"),
-            _ => text.to_string(),
-        })
-    });
-    let text = from_json.unwrap_or_else(|| {
+    let text = json.and_then(|j| message_text(message, j)).unwrap_or_else(|| {
         let mut lines = message.lines().filter(|l| !l.trim().is_empty());
         let first = lines.next().unwrap_or("");
         // "Traceback (most recent call last):" says nothing; the last line does.
@@ -152,6 +174,12 @@ pub fn summary(message: &str, json: Option<&Value>) -> String {
     }
 }
 
+/// The whole message without the timestamp, request ID and level in front of it.
+pub fn body(message: &str) -> String {
+    let body = &message[HEADER.find(message).map_or(0, |m| m.end())..];
+    if body.trim().is_empty() { message.to_string() } else { body.to_string() }
+}
+
 pub fn lambda_function(log_group: &str) -> Option<String> {
     log_group.strip_prefix("/aws/lambda/").map(str::to_string)
 }
@@ -164,8 +192,8 @@ mod tests {
 
     #[test]
     fn python_lambda_error() {
-        let raw = format!("[ERROR] KeyError: 'id'\rTraceback (most recent call last):\r  File \"/var/task/app.py\", line 4, in handler\r    event['id']");
-        let message = normalize(&raw);
+        let raw = "[ERROR] KeyError: 'id'\rTraceback (most recent call last):\r  File \"/var/task/app.py\", line 4, in handler\r    event['id']";
+        let message = normalize(raw);
         assert_eq!(summary(&message, None), "[ERROR] KeyError: 'id'");
         assert_eq!(error_type(&message, None).as_deref(), Some("KeyError"));
         assert!(stack_trace(&message, None).unwrap().lines().count() == 3);
@@ -202,6 +230,20 @@ mod tests {
         let json = find_json(message);
         assert_eq!(summary(message, json.as_ref()), "failed");
         assert_eq!(stack_trace(message, json.as_ref()).as_deref(), Some("Error: no\n    at x"));
+    }
+
+    #[test]
+    fn text_before_json_is_kept() {
+        let message = r#"[ERROR]	2026-01-01T10:00:00.000Z	3f2b8c1e-0000-4000-8000-000000000000	Could not save order: {"message":"denied"}"#;
+        assert_eq!(summary(message, find_json(message).as_ref()), "Could not save order: denied");
+    }
+
+    #[test]
+    fn capitalized_json_fields() {
+        let message = r#"{"Message":"starting token creation","Service":"App","Level":"INFO","Line":142}"#;
+        let json = find_json(message);
+        assert_eq!(json_message(json.as_ref().unwrap()).as_deref(), Some("starting token creation"));
+        assert_eq!(summary(message, json.as_ref()), "starting token creation");
     }
 
     #[test]

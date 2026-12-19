@@ -1,4 +1,4 @@
-import type { ErrorEvent, TimeRange } from "./types";
+import type { ErrorEvent, RequestLine, TimeRange } from "./types";
 
 export const PRESETS = [
   { minutes: 15, label: "Last 15 minutes" },
@@ -18,6 +18,12 @@ const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 export function formatTime(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+/** From one time to another, naming the day once when both are on it. */
+export function span(from: number, to: number): string {
+  const [start, end] = [formatTime(from).slice(5, 19), formatTime(to).slice(5, 19)];
+  return `${start} to ${start.slice(0, 5) === end.slice(0, 5) ? end.slice(6) : end}`;
 }
 
 export const shortDay = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -108,6 +114,21 @@ export function groupEvents(events: ErrorEvent[], sort: Sort): ErrorGroup[] {
 export function mergeEvents(current: ErrorEvent[], older: ErrorEvent[]): ErrorEvent[] {
   const seen = new Set(current.map((e) => e.id));
   return [...current, ...older.filter((e) => !seen.has(e.id))];
+}
+
+/** A duration, in the largest unit that keeps it readable. */
+export const seconds = (ms: number) =>
+  ms < 1000 ? `${Math.round(ms)} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.floor((ms % 60_000) / 1000)} s`;
+
+export const offset = (ms: number) => (ms === 0 ? "0 ms" : `+${seconds(ms)}`);
+
+const AROUND = 8;
+
+/** The lines closest to the error, with the first and last, when there are many. */
+export function nearby(lines: RequestLine[]): RequestLine[] {
+  const at = lines.findIndex((l) => l.current);
+  return lines.length <= AROUND * 2 + 3 ? lines
+    : lines.filter((_, i) => i === 0 || i === lines.length - 1 || Math.abs(i - at) <= AROUND);
 }
 
 const CSV_COLUMNS = [

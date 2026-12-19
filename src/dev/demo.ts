@@ -59,6 +59,34 @@ export async function demo(command: string, args: Record<string, any>): Promise<
   switch (command) {
     case "list_profiles": return [{ name: "default", region: "us-west-2" }, { name: "staging", region: "us-east-1" }];
     case "list_log_groups": return { names: groups.filter((g) => g.includes(args.pattern ?? "")), accountId: "123456789012", truncated: false };
+    case "request_logs": {
+      await wait(400);
+      const { id: current, timestampMs, logGroup } = args.request;
+      const own = samples.filter((s) => s.group === logGroup);
+      const { raw, severity } = own[Number(/-(\d+)$/.exec(current)?.[1] ?? 0) % own.length];
+      const many = logGroup.includes("invoice") ? 24 : 1;
+      const line = (at: number, text: string, more = {}) => ({ id: `${current} ${at}`, timestampMs: timestampMs - 131 + at, raw: text, text, json: null, severity: null, current: false, ...more });
+      return {
+        requestId: id(7), foundStart: !logGroup.includes("crm"),
+        report: logGroup.includes("crm") ? null : { durationMs: severity === "timeout" ? 30010 : 412.4, memoryUsedMb: 118, memorySizeMb: 256, status: severity === "timeout" ? "timeout" : null },
+        lines: [
+          line(0, "Request started"), ...Array.from({ length: many }, (_, i) => line(20 + i, `Loading order ${1800 + i}`)),
+          line(96, "Updating the order", { json: JSON.stringify({ Message: "Updating the order", Service: "Orders", Level: "INFO", Line: 142 }, null, 2) }), line(131, raw, { severity, current: true }), line(132, "Order update error", { severity: "error" }),
+          line(140, "Skipping this order"), line(412, "Request ended"),
+        ],
+      };
+    }
+    case "state_machines":
+      await wait(900);
+      if (localStorage.getItem("demoStates") === "denied") throw '"staging" isn\'t allowed to do this. It needs states:ListStateMachines and states:DescribeStateMachine.';
+      return {
+        unchecked: 1,
+        machines: [{
+          name: "order-sync", arn: "arn:aws:states:us-east-1:123456789012:stateMachine:order-sync",
+          steps: [{ name: "UpdateOrder", function: "checkout-api", parent: null, before: ["LoadOrders"], after: ["NotifyResult"], onFailure: ["AlertTeam"] }],
+        }],
+      };
+    case "open_state_machine": console.info("open", args.arn); return;
     case "needs_full_download": return args.rules.some((r: Rule) => r.enabled && r.kind === "regex" && /[()[\]^$]/.test(r.pattern));
     case "search":
       if (args.request.search === "fail") throw 'The sign-in for "staging" has expired. If it uses SSO, run: aws sso login --profile staging';

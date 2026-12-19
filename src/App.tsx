@@ -196,7 +196,7 @@ export default function App() {
       if (needsConsent) setBroad(request);
       else void execute(request, null);
     } catch (e) {
-      setError(errorText(e));
+      if (run === latestRun.current) setError(errorText(e));
     }
   };
 

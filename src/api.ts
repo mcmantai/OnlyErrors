@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type {
-  Profile, Pending, QueryRequest, Rule, SavedQuery, SearchStep, Settings,
+  LinesRequest, Machines, Profile, Pending, QueryRequest, RequestLogs, Rule, SavedQuery, SearchStep, Settings,
 } from "./types";
 
 /** True in a plain browser during development, where demo data stands in for AWS. */
@@ -20,6 +20,9 @@ export const api = {
     call<{ names: string[]; accountId: string | null; truncated: boolean }>("list_log_groups", { profile, region, pattern }),
   search: ({ logGroups: _, ...request }: QueryRequest, { logGroup, token }: Pending) =>
     call<SearchStep>("search", { request: { ...request, logGroup, token } }),
+  requestLogs: (request: LinesRequest) => call<RequestLogs>("request_logs", { request }),
+  stateMachines: (profile: string, region: string) => call<Machines>("state_machines", { profile, region }),
+  openStateMachine: (arn: string) => call<void>("open_state_machine", { arn }),
   needsFullDownload: (rules: Rule[]) => call<boolean>("needs_full_download", { rules }),
   settings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),

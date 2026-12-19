@@ -193,8 +193,10 @@ fn parse_level(word: &str) -> Option<Level> {
 }
 
 fn json_level(json: &Value) -> Option<Level> {
-    for key in ["level", "levelname", "log_level", "logLevel", "severity", "lvl", "Level"] {
-        match json.get(key) {
+    for key in ["level", "levelname", "log_level", "logLevel", "severity", "lvl"] {
+        // Some loggers capitalize these.
+        let value = json.as_object().and_then(|o| o.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)));
+        match value.map(|(_, v)| v) {
             Some(Value::String(s)) => return parse_level(s),
             // Pino and Bunyan write numbers: 30 info, 40 warn, 50 error, 60 fatal.
             Some(Value::Number(n)) => {
@@ -384,5 +386,15 @@ mod tests {
         assert!(Detector::new(&[rule(".*", true)]).is_err());
         assert!(Detector::new(&[rule(" ", true)]).is_err());
         assert!(Detector::new(&[rule("ok", false)]).is_err());
+    }
+
+    #[test]
+    fn json_level_names_ignore_capitals() {
+        let detector = Detector::new(&default_rules()).unwrap();
+        for key in ["Severity", "LEVEL", "LogLevel", "LevelName"] {
+            let message = format!(r#"{{"{key}":"INFO","Message":"retrying after error: busy"}}"#);
+            let json = serde_json::from_str(&message).unwrap();
+            assert_eq!(detector.classify(&message, Some(&json)), None, "{key}");
+        }
     }
 }

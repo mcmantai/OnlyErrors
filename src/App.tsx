@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { version } from "../package.json";
 import { api, isDemo } from "./api";
-import { DEFAULT_RANGE, describeRange, errorText, fingerprint, isMac, keys, mergeEvents, PRESETS, resolveRange, sameSearch } from "./lib";
+import { DEFAULT_RANGE, describeRange, errorText, fingerprint, forgetGroups, isMac, keepOf, keys, lastGroups, mergeEvents, PRESETS, rememberGroups, resolveRange, sameSearch } from "./lib";
 import { loadLogGroups } from "./logGroups";
 import { Menu } from "./components/Menu";
 import { Palette, type Command } from "./components/Palette";
@@ -64,26 +64,6 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const latestRun = useRef(0);
-  /** Set while Settings holds changes that aren't saved. Says whether saving worked. */
-  const saveSettings = useRef<(() => Promise<boolean>) | null>(null);
-  /** What to do once the user has saved or discarded those changes. */
-  const [leaving, setLeaving] = useState<(() => void) | null>(null);
-  /** Read by a search that waited for new settings to be saved. */
-  const rulesNow = useRef<Settings["rules"]>([]);
-  if (settings) rulesNow.current = settings.rules;
-
-  const leave = (then: () => void) => {
-    if (saveSettings.current) setLeaving(() => then);
-    else then();
-  };
-  const finishLeaving = async (save: boolean) => {
-    const then = leaving;
-    setLeaving(null);
-    // Settings says what went wrong if saving fails, so stay there.
-    if (save && !(await saveSettings.current?.())) return;
-    saveSettings.current = null;
-    then?.();
-  };
 
   const refreshSaved = useCallback(async () => {
     const queries = await api.savedQueries();
@@ -98,7 +78,9 @@ export default function App() {
         setProfiles(profiles);
         setSettings(settings);
         const profile = profiles.find((p) => p.name === settings.profile) ?? profiles[0];
-        setDraft((d) => ({ ...d, profile: profile?.name ?? "", region: settings.region ?? profile?.region ?? "us-east-1" }));
+        const region = settings.region ?? profile?.region ?? "us-east-1";
+        const logGroups = (settings.reopen && profile && lastGroups()[`${profile.name} ${region}`]) || [];
+        setDraft((d) => ({ ...d, profile: profile?.name ?? "", region, logGroups, range: { kind: "relative", minutes: settings.minutes } }));
       } catch (e) {
         setStartupError(errorText(e));
       }
@@ -114,12 +96,16 @@ export default function App() {
     return () => { current = false; };
   }, [checkUpdates]);
 
+  const lookForUpdate = async () => {
+    const found = await api.checkForUpdate();
+    setUpdate(found);
+    setUpdateFailed(false);
+    return found;
+  };
   const checkNow = async () => {
     setUpdateNote("Checking for updates…");
     try {
-      const found = await api.checkForUpdate();
-      setUpdate(found);
-      setUpdateFailed(false);
+      const found = await lookForUpdate();
       setUpdateNote(found ? "" : `You're on the latest version (${version})`);
     } catch {
       setUpdateNote("Couldn't reach GitHub to check for updates");
@@ -210,8 +196,9 @@ export default function App() {
   const run = async (from: Draft = draft) => {
     if (!settings || !from.profile || from.logGroups.length === 0) return;
     const { profile, region, logGroups, search } = from;
-    const rules = from.saved?.rules ?? rulesNow.current;
-    const request = { profile, region, logGroups, search, rules, ...resolveRange(from.range) };
+    const rules = from.saved?.rules ?? settings.rules;
+    const request = { profile, region, logGroups, search, rules, keep: keepOf(settings.leaveOut), ...resolveRange(from.range) };
+    if (settings.reopen) rememberGroups(`${profile} ${region}`, logGroups);
     clearResults();
     const run = latestRun.current;
     try {
@@ -224,7 +211,7 @@ export default function App() {
     }
   };
 
-  const openSaved = (query: SavedQuery) => leave(() => {
+  const openSaved = (query: SavedQuery) => {
     const next: Draft = {
       profile: draft.profile, region: query.region, logGroups: query.logGroups,
       range: query.range, search: query.search, saved: query,
@@ -232,7 +219,7 @@ export default function App() {
     setDraft(next);
     setScreen("Explore");
     void run(next);
-  });
+  };
 
   const account = `${draft.profile} ${draft.region}`;
   const onLoaded = useCallback((found: LogGroups) => {
@@ -281,20 +268,20 @@ export default function App() {
   const pickSaved = (value: string) => {
     if (value === "update" && changed) return void updateSaved(changed);
     if (value === "save") return explore("save");
-    if (value === "manage") return leave(() => setScreen("Saved Queries"));
+    if (value === "manage") return setScreen("Saved Queries");
     const query = savedQueries.find((q) => String(q.id) === value);
     if (query) openSaved(query);
   };
 
-  const explore = (next: ExploreAction) => leave(() => {
+  const explore = (next: ExploreAction) => {
     setScreen("Explore");
     setAction(next);
-  });
-  const go = (next: Draft) => leave(() => {
+  };
+  const go = (next: Draft) => {
     setDraft(next);
     setScreen("Explore");
     void run(next);
-  });
+  };
 
   const ready = draft.profile !== "" && draft.logGroups.length > 0;
   const actions: (Command & { keys?: string })[] = [
@@ -310,8 +297,8 @@ export default function App() {
       { value: "csv", label: "Export as CSV", keys: "mod+E", run: () => explore("csv") },
       { value: "json", label: "Export as JSON", run: () => explore("json") },
     ] : []),
-    { value: "explore", label: "Go to errors", keys: "mod+1", run: () => leave(() => setScreen("Explore")) },
-    { value: "saved", label: "Go to saved queries", keys: "mod+2", run: () => leave(() => setScreen("Saved Queries")) },
+    { value: "explore", label: "Go to errors", keys: "mod+1", run: () => setScreen("Explore") },
+    { value: "saved", label: "Go to saved queries", keys: "mod+2", run: () => setScreen("Saved Queries") },
     { value: "settings", label: "Go to settings", keys: "mod+,", run: () => setScreen("Settings") },
     ...(updating === null ? [{ value: "update", label: "Check for updates", run: () => void checkNow() }] : []),
   ].map((a) => ({ ...a, group: "Actions", shortcut: "keys" in a && a.keys ? keys(a.keys) : undefined }));
@@ -394,7 +381,7 @@ export default function App() {
         {isDemo && <span className="demo">Demo data</span>}
         <nav aria-label="Main">
           {update && (
-            <button className="update" disabled={updating !== null} onClick={() => leave(() => void runUpdate())} title={updateFailed ? "The update failed" : `Version ${update} is ready`}>
+            <button className="update" disabled={updating !== null} onClick={runUpdate} title={updateFailed ? "The update failed" : `Version ${update} is ready`}>
               <Icon name="download" />
               {updating === null ? (updateFailed ? "Download from GitHub" : "Update and restart")
                 : updating < 100 ? `Downloading ${updating}%` : "Installing…"}
@@ -413,40 +400,26 @@ export default function App() {
             <Icon name="bookmark" />
           </Menu>
           <button className={palette ? "nav on" : "nav"} aria-label="Commands" aria-haspopup="dialog" title={`All commands (${keys("mod+K")})`} onClick={() => setPalette(true)}><Icon name="menu" /></button>
-          <button className={screen === "Settings" ? "nav on" : "nav"} aria-label="Settings" title={`Settings (${keys("mod+,")})`} aria-current={screen === "Settings" ? "page" : undefined} onClick={() => (screen === "Settings" ? leave(() => setScreen("Explore")) : setScreen("Settings"))}><Icon name="settings" /></button>
+          <button className={screen === "Settings" ? "nav on" : "nav"} aria-label="Settings" title={`Settings (${keys("mod+,")})`} aria-current={screen === "Settings" ? "page" : undefined} onClick={() => setScreen(screen === "Settings" ? "Explore" : "Settings")}><Icon name="settings" /></button>
         </nav>
         <p className="update-note" role="status">{updateNote}</p>
       </header>
-      {screen === "Explore" && (
-        <Explore
-          profiles={profiles} draft={draft} setDraft={setDraft} onOpenSaved={openSaved}
-          results={results} running={running} error={error} onRun={() => void run()} onStop={stop}
-          onMore={() => results && void execute(results.request, results)}
-          broad={broad !== null} onBroad={(go) => (go && broad ? void execute(broad, null) : setBroad(null))}
-          grouped={grouped} onGrouped={changeGrouped}
-          accountId={accountId} onLoaded={onLoaded} action={action} onActionDone={() => setAction(null)}
-          rules={draft.saved?.rules ?? settings.rules} savedQueries={savedQueries}
-          onSaved={refreshSaved}
-        />
-      )}
-      {screen === "Saved Queries" && <Saved queries={savedQueries} onOpen={openSaved} onChange={refreshSaved} onEdit={editSaved} profile={draft.profile} rules={settings.rules} onExplore={() => setScreen("Explore")} />}
+      {/* Stays loaded behind the other screens, so filters and the open error are kept. */}
+      <Explore
+        hidden={screen !== "Explore"} leaveOut={settings.leaveOut}
+        profiles={profiles} draft={draft} setDraft={setDraft} onOpenSaved={openSaved}
+        results={results} running={running} error={error} onRun={() => void run()} onStop={stop}
+        onMore={() => results && void execute(results.request, results)}
+        broad={broad !== null} onBroad={(go) => (go && broad ? void execute(broad, null) : setBroad(null))}
+        grouped={grouped} onGrouped={changeGrouped}
+        accountId={accountId} onLoaded={onLoaded} action={action} onActionDone={() => setAction(null)}
+        rules={draft.saved?.rules ?? settings.rules} savedQueries={savedQueries}
+        onSaved={refreshSaved}
+      />
+      {screen === "Saved Queries" && <Saved queries={savedQueries} current={draft.saved?.id ?? null} onOpen={openSaved} onChange={refreshSaved} onEdit={editSaved} profile={draft.profile} rules={settings.rules} onBack={() => setScreen("Explore")} />}
       {screen === "Settings" && <SettingsScreen
-        onBack={() => leave(() => setScreen("Explore"))} settings={settings} profiles={profiles} unsaved={saveSettings}
-        onSave={(saved) => { rulesNow.current = saved.rules; setSettings(saved); }}
+        settings={settings} profiles={profiles} update={update} onCheck={lookForUpdate} onSave={(next) => { if (!next.reopen) forgetGroups(); setSettings(next); }} onBack={() => setScreen("Explore")}
       />}
-      {leaving && (
-        <dialog ref={(node) => { if (node && !node.open) node.showModal(); }} onClose={() => setLeaving(null)} aria-labelledby="unsaved-title">
-          <form onSubmit={(e) => { e.preventDefault(); void finishLeaving(true); }}>
-            <h2 id="unsaved-title">You have unsaved changes</h2>
-            <p className="muted">Save your changes to Settings, or they will be lost.</p>
-            <div className="actions">
-              <button type="button" onClick={() => setLeaving(null)}>Keep editing</button>
-              <button type="button" onClick={() => void finishLeaving(false)}>Discard</button>
-              <button type="submit" className="primary">Save</button>
-            </div>
-          </form>
-        </dialog>
-      )}
       {palette && <Palette commands={commands()} findGroups={listed?.truncated ? findGroups : undefined} onClose={() => setPalette(false)} onSearch={(logGroups) => go({ ...draft, logGroups, saved: null })} />}
     </div>
   );

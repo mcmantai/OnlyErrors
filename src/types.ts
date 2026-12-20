@@ -22,6 +22,30 @@ export interface Settings {
   region: string | null;
   rules: Rule[];
   checkUpdates: boolean;
+  /** How far back the time range reaches when the app opens. */
+  minutes: number;
+  /** Start with the log groups that were searched last. */
+  reopen: boolean;
+  /** What isn't shown even when a rule matches it. */
+  leaveOut: LeaveOut[];
+}
+
+export interface LeaveOut {
+  kind: "info" | "warning" | "negated" | "metric" | "text";
+  /** What to look for, when the kind is "text". */
+  text: string;
+  enabled: boolean;
+}
+
+/** Kinds of line that are wanted, though they are normally left out. */
+export type Keep = Record<Exclude<LeaveOut["kind"], "text">, boolean>;
+
+/** What the rules make of one log line, and why. */
+export interface Verdict {
+  severity: Severity | null;
+  reason: { kind: "rule" | "level"; detail: string } | { kind: "metric" | "negated" | "noMatch" };
+  /** Patterns of every rule that matched, the most severe first. */
+  matched: string[];
 }
 
 export interface SavedQuery {
@@ -68,6 +92,7 @@ export interface QueryRequest {
   endMs: number;
   search: string;
   rules: Rule[];
+  keep: Keep;
 }
 
 export interface SearchStep {
@@ -106,6 +131,7 @@ export interface LinesRequest {
   id: string;
   timestampMs: number;
   rules: Rule[];
+  keep: Keep;
 }
 
 export interface MachineStep {

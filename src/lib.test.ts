@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { clampWidth } from "./components/Divider";
-import { fingerprint, foundIn, groupEvents, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv, withoutRepeats } from "./lib";
+import { fingerprint, foundIn, groupEvents, ignoredBy, keepOf, ago, nearby, sameSearch, seconds, span, mergeEvents, resolveRange, sortEvents, toCsv, withoutRepeats } from "./lib";
 import type { ErrorEvent } from "./types";
 
 const event = (over: Partial<ErrorEvent>): ErrorEvent => ({
@@ -126,4 +126,11 @@ test("Lambda's summary is left out only when the failure itself is listed", () =
   expect(ids([summary, handled])).toEqual(["b", "c"]);
   expect(ids([failed])).toEqual(["e"]);
   expect(ids([failed, { ...crash, logGroup: "/other" }])).toEqual(["e", "d"]);
+});
+
+test("the leave-out list ignores capitals, blank entries and those switched off", () => {
+  const text = (text: string, enabled = true) => ({ kind: "text" as const, text, enabled });
+  expect(ignoredBy("ERROR Order 12 Not Found", [text(""), text("  "), text("order", false), text("not found ")])).toBe("not found ");
+  expect(ignoredBy("ERROR boom", [text(""), text(" ")])).toBeNull();
+  expect(keepOf([{ kind: "info", text: "", enabled: true }, { kind: "metric", text: "", enabled: false }])).toEqual({ info: false, warning: true, negated: true, metric: true });
 });

@@ -56,7 +56,7 @@ interface Props {
 
 /** The parts that only a Lambda function's logs can give. */
 function LambdaContext({ request, event, onRequestId }: { request: QueryRequest; event: ErrorEvent; onRequestId: (id: string | null) => void }) {
-  const logs = useRequestLogs(request.profile, event, request.rules);
+  const logs = useRequestLogs(request.profile, event, request);
   // Kept here so it stays open while stepping through occurrences.
   const [open, setOpen] = useState(false);
   const id = logs.value?.requestId ?? null;

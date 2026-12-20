@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type {
-  LinesRequest, LogGroups, Machines, Profile, Pending, QueryRequest, RequestLogs, Rule, SavedQuery, SearchStep, Settings,
+  Keep, LeaveOut, LinesRequest, LogGroups, Machines, Profile, Pending, QueryRequest, RequestLogs, Rule, SavedQuery, SearchStep, Settings, Verdict,
 } from "./types";
 
 /** True in a plain browser during development, where demo data stands in for AWS. */
@@ -24,9 +24,11 @@ export const api = {
   stateMachines: (profile: string, region: string) => call<Machines>("state_machines", { profile, region }),
   openStateMachine: (arn: string) => call<void>("open_state_machine", { arn }),
   needsFullDownload: (rules: Rule[]) => call<boolean>("needs_full_download", { rules }),
+  checkLine: (line: string, rules: Rule[], keep: Keep) => call<Verdict>("check_line", { line, rules, keep }),
   settings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
   defaultRules: () => call<Rule[]>("default_rules"),
+  standardLeaveOut: () => call<LeaveOut[]>("standard_leave_out"),
   savedQueries: () => call<SavedQuery[]>("list_saved_queries"),
   saveQuery: (query: SavedQuery) => call<void>("save_query", { query }),
   deleteQuery: (id: number) => call<void>("delete_saved_query", { id }),

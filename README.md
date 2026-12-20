@@ -29,7 +29,7 @@ The app is created in `src-tauri/target/release/bundle`. To update, run `git pul
 
 Press ⌘K (Ctrl+K elsewhere) for the command palette. It runs any action or saved query, changes the time range, profile or region, and shows the errors in a log group when you type part of its name. To search several log groups at once, press Tab on each one, then Return.
 
-To change a saved query, choose **Manage saved queries** from the bookmark menu, then **Edit**. If you run one and then change the search, the same menu offers to update it.
+To change a saved query, choose **Manage saved queries** from the bookmark menu, pick it on the left, then choose **Edit**. If you run one and then change the search, the same menu offers to update it.
 
 Typing in the search box filters the errors already on screen. Press Return to search AWS for the text. Click a column heading to sort by it, and again to reverse the order.
 
@@ -91,13 +91,15 @@ Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs
 
 The ERROR and FATAL rules also cover lines logged at that level in another way: numbered levels (50 and 60), `CRITICAL`, and Go's `panic:`. When Lambda's end-of-request summary repeats a failure that is already listed, only the failure is shown. Log groups that no longer exist are skipped, and the app says which.
 
-Rules can be edited in Settings. Saved queries keep their own copy.
+Rules can be edited in Settings, where you can also paste a log line to see whether it counts as an error, and why. The line is checked on your computer and isn't saved. Changes to settings are saved as you make them. Saved queries keep their own copy of the rules.
+
+Settings also has a leave-out list for errors you already know about. Any error containing that text is hidden from the results, with a count and a way to show it. The kinds of noise in step 2 (info, debug and warning lines, "0 errors" and metrics) are on the same list, and each can be switched off or removed.
 
 Repeats of one error are shown as a single row with a count. Two errors are the same when their log group, severity, type, message and failing code line match, ignoring IDs, numbers and times. Counts cover what has been searched so far; a "+" means there is more of the time range left to search.
 
 ## What is stored
 
-Settings and saved queries, in a local SQLite file. Credentials and log contents are never written, except when you export results to a file you choose.
+Settings and saved queries, in a local SQLite file. The names of the log groups you searched last are kept too, so the app can start with them; you can turn that off in Settings. Credentials and log contents are never written, except when you export results to a file you choose.
 
 ## Network use
 

@@ -1,4 +1,4 @@
-import type { ErrorEvent, RequestLine, SavedQuery, TimeRange } from "./types";
+import type { ErrorEvent, Keep, LeaveOut, RequestLine, SavedQuery, TimeRange } from "./types";
 
 export const PRESETS = [
   { minutes: 15, label: "Last 15 minutes" },
@@ -97,6 +97,30 @@ export function headline({ summary, errorType }: Pick<ErrorEvent, "summary" | "e
 
 /** The form search text is compared in, here and in the backend. */
 export const needleOf = (search: string) => search.trim().toLowerCase();
+
+/** The text on the user's leave-out list that this line contains, if any. */
+export function ignoredBy(raw: string, list: LeaveOut[]): string | null {
+  const line = raw.toLowerCase();
+  return list.find(({ kind, text, enabled }) => enabled && kind === "text" && text.trim() && line.includes(text.trim().toLowerCase()))?.text ?? null;
+}
+
+/** The kinds of line that are no longer left out, as the backend expects them. */
+export function keepOf(list: LeaveOut[]): Keep {
+  const keep = (kind: keyof Keep) => !list.some((l) => l.enabled && l.kind === kind);
+  return { info: keep("info"), warning: keep("warning"), negated: keep("negated"), metric: keep("metric") };
+}
+
+/** The log groups last searched in each account and region, kept on this computer. */
+const LAST_GROUPS = "lastGroups";
+export function lastGroups(): Record<string, string[]> {
+  try {
+    return JSON.parse(localStorage.getItem(LAST_GROUPS) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+export const rememberGroups = (account: string, groups: string[]) => localStorage.setItem(LAST_GROUPS, JSON.stringify({ ...lastGroups(), [account]: groups }));
+export const forgetGroups = () => localStorage.removeItem(LAST_GROUPS);
 
 /** Where a match is, when it isn't in the part of the error a row shows. */
 export function foundIn(e: ErrorEvent, needle: string): string | null {

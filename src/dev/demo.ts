@@ -1,5 +1,5 @@
 // Stand-in backend for `npm run dev` in a browser. Never part of a release build.
-import type { ErrorEvent, QueryRequest, Rule, SavedQuery, SearchStep, Settings } from "../types";
+import type { ErrorEvent, LeaveOut, QueryRequest, Rule, SavedQuery, SearchStep, Settings } from "../types";
 
 const rule = (pattern: string, kind: Rule["kind"], severity: Rule["severity"]): Rule => ({ pattern, kind, severity, enabled: true });
 const rules = [
@@ -8,10 +8,15 @@ const rules = [
   rule("Unhandled", "contains", "error"), rule("Error:", "contains", "error"),
   rule('\\bstatus"?\\s*:\\s*"?timeout', "regex", "timeout"),
 ];
-let settings: Settings = { profile: "staging", region: "us-east-1", rules, checkUpdates: true };
+const standardLeaveOut = (): LeaveOut[] => (["info", "warning", "negated", "metric"] as const).map((kind) => ({ kind, text: "", enabled: true }));
+let settings: Settings = { profile: "staging", region: "us-east-1", rules, checkUpdates: true, minutes: 60, reopen: true, leaveOut: standardLeaveOut() };
 let saved: SavedQuery[] = [
   { id: 1, name: "Lambda timeouts", region: "us-east-1", logGroups: ["/aws/lambda/checkout-api", "/aws/lambda/invoice-export"], range: { kind: "relative", minutes: 1440 }, search: "timed out", rules },
 ];
+saved.push(
+  { ...saved[0], id: 2, name: "Checkout failures", logGroups: ["/aws/lambda/checkout-api"], search: "", range: { kind: "relative", minutes: 60 } },
+  { ...saved[0], id: 3, name: "Invoice export errors for the monthly finance report", region: "eu-west-1", search: "", rules: rules.slice(0, 3) },
+);
 const groups = ["/aws/lambda/checkout-api", "/aws/lambda/crm-sync", "/aws/lambda/image-resize", "/aws/lambda/invoice-export", "/aws/lambda/session-cleanup", "/ecs/web-frontend", "/aws/apigateway/public"];
 
 const id = (n: number) => `${(0xa1b2c300 + n).toString(16)}-4f1e-4a77-9c21-5d0e8b7a1c44`;
@@ -97,10 +102,26 @@ export async function demo(command: string, args: Record<string, any>): Promise<
       // Acts like a log group that was deleted after being chosen.
       if (args.request.logGroup === localStorage.getItem("demoGone")) return { events: [], token: null, missing: true };
       return step(args.request);
+    // A rough version of the real check, which is in Rust.
+    case "check_line": {
+      if (!args.rules.some((r: Rule) => r.enabled)) throw "Turn on at least one detection rule.";
+      const line: string = args.line;
+      const safe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const found = args.rules.filter((r: Rule) => r.enabled)
+        .find((r: Rule) => new RegExp(r.kind === "regex" ? r.pattern : r.kind === "word" ? `\\b${safe(r.pattern)}\\b` : safe(r.pattern), "i").test(line));
+      const level = /\b(INFO|DEBUG|WARN)\b/.exec(line)?.[1];
+      const none = { severity: null, matched: [] };
+      if (!args.keep.metric && /CloudWatchMetrics/.test(line)) return { ...none, reason: { kind: "metric" } };
+      if (!args.keep.negated && /\b(0 errors|no error)\b/i.test(line)) return { ...none, reason: { kind: "negated" } };
+      if (!found) return { ...none, reason: { kind: "noMatch" } };
+      return level && !(level === "WARN" ? args.keep.warning : args.keep.info) ? { ...none, reason: { kind: "level", detail: level } } : { severity: found.severity, matched: [found.pattern], reason: { kind: "rule", detail: found.pattern } };
+    }
     case "get_settings": return structuredClone(settings);
     case "save_settings":
       if (args.settings.rules.some((r: Rule) => r.enabled && !r.pattern.trim())) throw "A detection rule has an empty pattern.";
+      if (!args.settings.rules.some((r: Rule) => r.enabled)) throw "Turn on at least one detection rule.";
       settings = args.settings; return;
+    case "standard_leave_out": return standardLeaveOut();
     case "default_rules": return structuredClone(rules);
     case "list_saved_queries": return structuredClone(saved);
     case "save_query": {

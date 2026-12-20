@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { errorText } from "./lib";
-import type { ErrorEvent, Machines, RequestLogs, Rule } from "./types";
+import type { ErrorEvent, Keep, Machines, RequestLogs, Rule } from "./types";
 
 /** Results are kept in memory for this session only, as log contents are never saved. */
 const requests = new Map<string, Promise<RequestLogs>>();
@@ -40,12 +40,12 @@ function useLoaded<T>(cache: Map<string, Promise<T>>, key: string, load: () => P
   return { value: fresh ? state.value : null, error: fresh ? state.error : null, retry: () => setAttempt((n) => n + 1) };
 }
 
-export function useRequestLogs(profile: string, event: ErrorEvent, rules: Rule[]) {
-  const key = `${profile} ${event.region} ${event.id} ${JSON.stringify(rules)}`;
+export function useRequestLogs(profile: string, event: ErrorEvent, { rules, keep }: { rules: Rule[]; keep: Keep }) {
+  const key = `${profile} ${event.region} ${event.id} ${JSON.stringify([keep, rules])}`;
   return useLoaded(requests, key, async () => {
     while (requests.size > MAX_REQUESTS) requests.delete(requests.keys().next().value!);
     const logs = await api.requestLogs({
-      profile, region: event.region, logGroup: event.logGroup, logStream: event.logStream, id: event.id, timestampMs: event.timestampMs, rules,
+      profile, region: event.region, logGroup: event.logGroup, logStream: event.logStream, id: event.id, timestampMs: event.timestampMs, rules, keep,
     });
     // It may still be running, so look again the next time it's opened.
     if (!logs.report && Date.now() - event.timestampMs < LONGEST_REQUEST_MS) requests.delete(key);

@@ -8,8 +8,8 @@ import { ErrorList, ListHeader, Placeholders } from "../components/ErrorList";
 import { LogGroupPicker } from "../components/LogGroupPicker";
 import { Menu } from "../components/Menu";
 import { CustomRange, RangePicker } from "../components/RangePicker";
-import { describeRange, errorText, formatTime, groupEvents, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, withoutRepeats, type Sort } from "../lib";
-import type { LogGroups, Profile, Rule, SavedQuery, Severity } from "../types";
+import { describeRange, errorText, formatTime, groupEvents, ignoredBy, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, withoutRepeats, type Sort } from "../lib";
+import type { LeaveOut, LogGroups, Profile, Rule, SavedQuery, Severity } from "../types";
 
 const ROWS = 200;
 
@@ -24,6 +24,10 @@ const SEVERITIES: { value: Severity | ""; label: string }[] = [
 export type ExploreAction = "pick" | "search" | "save" | "csv" | "json";
 
 interface Props {
+  /** Another screen is in front. */
+  hidden: boolean;
+  /** The user's own entries on it are applied here. */
+  leaveOut: LeaveOut[];
   profiles: Profile[];
   draft: Draft;
   setDraft: Dispatch<SetStateAction<Draft>>;
@@ -49,9 +53,10 @@ interface Props {
 }
 
 export function Explore(props: Props) {
-  const { draft, setDraft, results, running, error, onRun, onMore, onStop, broad, onBroad, grouped, onGrouped, accountId, onLoaded, action, onActionDone } = props;
+  const { hidden, leaveOut, draft, setDraft, results, running, error, onRun, onMore, onStop, broad, onBroad, grouped, onGrouped, accountId, onLoaded, action, onActionDone } = props;
   const [severity, setSeverity] = useState<Severity | "">("");
   const [type, setType] = useState("");
+  const [showIgnored, setShowIgnored] = useState(false);
   const [sort, setSort] = useState<Sort>(NEWEST_FIRST);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rows, setRows] = useState(ROWS);
@@ -64,13 +69,17 @@ export function Explore(props: Props) {
   useEffect(() => {
     setSeverity("");
     setType("");
+    setShowIgnored(false);
     setSelectedId(null);
     setRows(ROWS);
     setExportError(null);
   }, [request]);
 
   // FilterLogEvents doesn't say which account it read, so it comes from the log group list.
-  const events = useMemo(() => (results?.events ?? []).map((e) => ({ ...e, accountId })), [results, accountId]);
+  const found = useMemo(() => (results?.events ?? []).map((e) => ({ ...e, accountId })), [results, accountId]);
+  const kept = useMemo(() => (leaveOut.some((l) => l.kind === "text") ? found.filter((e) => !ignoredBy(e.raw, leaveOut)) : found), [found, leaveOut]);
+  const ignoredCount = found.length - kept.length;
+  const events = showIgnored ? found : kept;
   // Filters what is already here while typing. Only a new search looks further.
   const needle = useDeferredValue(needleOf(draft.search));
   const searched = needleOf(request?.search ?? "");
@@ -124,7 +133,7 @@ export function Explore(props: Props) {
   });
 
   return (
-    <main className="explore">
+    <main className="explore" hidden={hidden}>
       <div className="top">
         <form className="searchbar" onSubmit={(e) => { e.preventDefault(); onRun(); }}>
           <LogGroupPicker
@@ -167,7 +176,7 @@ export function Explore(props: Props) {
       <div className={selected ? "split" : "split closed"} style={{ "--detail": `${detailWidth}%` } as CSSProperties}>
         <div className="panel list">
           {searching && <Progress done={groupCount - results.pending.length} of={groupCount} />}
-          {(events.length > 0 || running) && (
+          {(found.length > 0 || running) && (
             <div className="list-top">
               <div className="filters" role="group" aria-label="Severity">
                 {SEVERITIES.map(({ value, label }) => {
@@ -186,6 +195,11 @@ export function Explore(props: Props) {
                   filter={types.length > 8 ? "Find a type" : undefined}
                 />
               )}
+              {ignoredCount > 0 && (
+                <span className="ignored">
+                  {ignoredCount.toLocaleString()} on your leave-out list <button className="link" aria-pressed={showIgnored} onClick={() => setShowIgnored(!showIgnored)}>{showIgnored ? "Hide" : "Show"}</button>
+                </span>
+              )}
               {searching && (
                 <span className="progress" role="status">
                   {groupCount > 1 ? `Searched ${groupCount - results.pending.length} of ${groupCount} log groups` : "Searching"}
@@ -197,7 +211,7 @@ export function Explore(props: Props) {
             <p className="narrowed">These errors all contain "{request!.search.trim()}". <button className="link" disabled={!ready} onClick={onRun}>Run the query again</button> to look beyond them.</p>
           )}
           <div className="results">
-            {(visible.length > 0 || (searching && events.length === 0)) && <ListHeader grouped={grouped} sort={sort} onSort={setSort} />}
+            {(visible.length > 0 || (searching && found.length === 0)) && <ListHeader grouped={grouped} sort={sort} onSort={setSort} />}
             {visible.length > 0 ? (
               <>
                 <ErrorList
@@ -211,8 +225,8 @@ export function Explore(props: Props) {
                     : <span className="muted">No older errors in this time range</span>}
                 </div>
               </>
-            ) : searching && events.length === 0 ? <Placeholders grouped={grouped} /> : (
-              <Empty {...props} filtered={events.length > 0} text={needle && matching.length === 0 ? draft.search.trim() : ""} complete={narrower && !partial} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
+            ) : searching && found.length === 0 ? <Placeholders grouped={grouped} /> : (
+              <Empty {...props} filtered={events.length > 0} ignored={events.length === 0 && ignoredCount > 0} text={needle && matching.length === 0 ? draft.search.trim() : ""} complete={narrower && !partial} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
             )}
           </div>
           {(events.length > 0 || running) && (
@@ -244,9 +258,11 @@ function Progress({ done, of }: { done: number; of: number }) {
   return <div className={of > 1 ? "bar" : "bar unknown"} aria-hidden="true"><i style={of > 1 ? { width: `${Math.max(4, (done / of) * 100)}%` } : undefined} /></div>;
 }
 
-function Empty({ profiles, draft, results, running, broad, error, onMore, onRun, filtered, text, complete, savedQueries, onOpenSaved, onPick, onSave }: Props & {
+function Empty({ profiles, draft, results, running, broad, error, onMore, onRun, filtered, ignored, text, complete, savedQueries, onOpenSaved, onPick, onSave }: Props & {
   /** Errors were found, but none are shown. */
   filtered: boolean;
+  /** Everything found so far is on the leave-out list. */
+  ignored: boolean;
   /** The search text, when that alone hides them. */
   text: string;
   /** Searching again for this text wouldn't find more. */
@@ -261,6 +277,15 @@ function Empty({ profiles, draft, results, running, broad, error, onMore, onRun,
         <h2>No loaded errors contain "{text}"</h2>
         <p>{running ? "The search is still going." : complete ? "Every error in this search was checked. Try other text." : "There may be some that aren't loaded yet."}</p>
         {!running && !complete && <button className="primary" onClick={onRun}>Search for it</button>}
+      </div>
+    );
+  }
+  if (ignored) {
+    return (
+      <div className="empty">
+        <h2>No other errors {running || results?.pending.length ? "so far" : "found"}</h2>
+        <p>Everything that was found is on your leave-out list.</p>
+        {!running && results!.pending.length > 0 && <button onClick={onMore}>Load older errors</button>}
       </div>
     );
   }

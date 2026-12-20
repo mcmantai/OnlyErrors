@@ -7,7 +7,7 @@ mod request;
 mod store;
 mod update;
 
-use detect::{Detector, Rule};
+use detect::{Detector, Keep, Rule, Verdict};
 use std::sync::{Mutex, MutexGuard};
 use store::{SavedQuery, Settings, Store};
 use tauri::{AppHandle, Manager, State};
@@ -69,6 +69,13 @@ fn needs_full_download(rules: Vec<Rule>) -> Result<bool, String> {
     Ok(Detector::new(&rules)?.aws_filter.is_none())
 }
 
+/// Says what the rules make of one line, the way a search would.
+#[tauri::command]
+fn check_line(line: String, rules: Vec<Rule>, keep: Keep) -> Result<Verdict, String> {
+    let line = parse::normalize(&line);
+    Ok(Detector::new(&rules)?.keep(keep).explain(&rules, &line, parse::find_json(&line).as_ref()))
+}
+
 #[tauri::command]
 fn get_settings(db: Db) -> Result<Settings, String> {
     lock(&db).settings()
@@ -83,6 +90,11 @@ fn save_settings(db: Db, settings: Settings) -> Result<(), String> {
 #[tauri::command]
 fn default_rules() -> Vec<Rule> {
     detect::default_rules()
+}
+
+#[tauri::command]
+fn standard_leave_out() -> Vec<store::LeaveOut> {
+    store::standard_leave_out()
 }
 
 #[tauri::command]
@@ -134,9 +146,11 @@ pub fn run() {
             state_machines,
             open_state_machine,
             needs_full_download,
+            check_line,
             get_settings,
             save_settings,
             default_rules,
+            standard_leave_out,
             list_saved_queries,
             save_query,
             delete_saved_query,

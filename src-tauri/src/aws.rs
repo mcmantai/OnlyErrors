@@ -234,6 +234,8 @@ pub struct SearchRequest {
     #[serde(default)]
     search: String,
     rules: Vec<crate::detect::Rule>,
+    #[serde(default)]
+    keep: crate::detect::Keep,
     /// Where the previous step stopped. Absent on the first step.
     token: Option<String>,
 }
@@ -279,7 +281,7 @@ pub async fn search(request: SearchRequest) -> Result<SearchStep, String> {
 }
 
 async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchStep, String> {
-    let detector = Detector::new(&request.rules)?;
+    let detector = Detector::new(&request.rules)?.keep(request.keep);
     let needle = request.search.trim().to_lowercase();
     let began = Instant::now();
     let mut token = request.token.clone();
@@ -349,6 +351,8 @@ pub struct LinesRequest {
     id: String,
     timestamp_ms: i64,
     rules: Vec<crate::detect::Rule>,
+    #[serde(default)]
+    keep: crate::detect::Keep,
 }
 
 /// Every log line of the Lambda request that logged this error.
@@ -361,7 +365,7 @@ pub async fn request_logs(request: LinesRequest) -> Result<RequestLogs, String> 
 }
 
 async fn request_logs_with(client: &Client, request: LinesRequest) -> Result<RequestLogs, String> {
-    let detector = Detector::new(&request.rules)?;
+    let detector = Detector::new(&request.rules)?.keep(request.keep);
     let event_id = request.id.rsplit(' ').next().unwrap_or("");
     let at = request.timestamp_ms;
 
@@ -603,6 +607,7 @@ mod tests {
             id: "/aws/lambda/pay 5".into(),
             timestamp_ms: 1_767_225_600_300,
             rules: default_rules(),
+            keep: Default::default(),
         };
         let logs = serde_json::to_value(request_logs_with(&client, request).await.unwrap()).unwrap();
         let ids: Vec<_> = logs["lines"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
@@ -665,6 +670,7 @@ mod tests {
             end_ms: 1_767_226_000_000,
             search: String::new(),
             rules: default_rules(),
+            keep: Default::default(),
             token: None,
         };
         let step = search_with(&client, request).await.unwrap();
@@ -688,6 +694,7 @@ mod tests {
             end_ms: 1_767_226_000_000,
             search: " boom ".into(),
             rules: default_rules(),
+            keep: Default::default(),
             token: None,
         };
         let step = search_with(&client, request).await.unwrap();

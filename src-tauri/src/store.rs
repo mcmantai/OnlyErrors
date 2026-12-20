@@ -12,11 +12,41 @@ pub struct Settings {
     pub region: Option<String>,
     pub rules: Vec<Rule>,
     pub check_updates: bool,
+    /// How far back the time range reaches when the app opens.
+    pub minutes: u32,
+    /// Start with the log groups that were searched last.
+    pub reopen: bool,
+    /// What isn't shown even when a rule matches it.
+    pub leave_out: Vec<LeaveOut>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaveOut {
+    pub kind: LeaveOutKind,
+    /// What to look for, when the kind is `Text`.
+    #[serde(default)]
+    pub text: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LeaveOutKind {
+    Info,
+    Warning,
+    Negated,
+    Metric,
+    Text,
+}
+
+pub fn standard_leave_out() -> Vec<LeaveOut> {
+    use LeaveOutKind::*;
+    [Info, Warning, Negated, Metric].map(|kind| LeaveOut { kind, text: String::new(), enabled: true }).into()
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { profile: None, region: None, rules: default_rules(), check_updates: true }
+        Self { profile: None, region: None, rules: default_rules(), check_updates: true, minutes: 60, reopen: true, leave_out: standard_leave_out() }
     }
 }
 
@@ -101,11 +131,13 @@ impl Store {
             return Err("Give the query a name.".into());
         }
         let body = serde_json::to_string(query).map_err(storage)?;
-        match query.id {
-            Some(id) => self.0.execute("UPDATE saved_queries SET body = ?2 WHERE id = ?1", params![id, body]),
-            None => self.0.execute("INSERT INTO saved_queries (body) VALUES (?1)", [body]),
-        }
-        .map_err(storage)?;
+        // A query that was just deleted can be put back under the same id.
+        self.0
+            .execute(
+                "INSERT INTO saved_queries (id, body) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET body = excluded.body",
+                params![query.id, body],
+            )
+            .map_err(storage)?;
         Ok(())
     }
 
@@ -143,12 +175,16 @@ mod tests {
         assert_eq!((all.len(), all[0].name.as_str()), (1, "Renamed"));
         store.delete_query(all[0].id.unwrap()).unwrap();
         assert!(store.queries().unwrap().is_empty());
+        store.save_query(&all[0]).unwrap();
+        assert_eq!(store.queries().unwrap()[0].id, all[0].id);
     }
 
     #[test]
     fn settings_saved_by_older_versions_still_load() {
         let settings: Settings = serde_json::from_str(r#"{"profile":"a","region":null,"rules":[]}"#).unwrap();
         assert!(settings.check_updates);
+        assert_eq!(settings.minutes, 60);
+        assert!(settings.reopen && settings.leave_out.len() == 4);
         assert!(settings.rules.is_empty());
     }
 

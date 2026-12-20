@@ -18,6 +18,20 @@ pub enum Severity {
     Fatal,
 }
 
+/// Lines that are normally left out even when a rule matches, but are wanted.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+pub struct Keep {
+    /// Logged as info or debug.
+    pub info: bool,
+    /// Logged as a warning.
+    pub warning: bool,
+    /// Phrases such as "0 errors".
+    pub negated: bool,
+    /// CloudWatch metrics.
+    pub metric: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MatchKind {
@@ -171,11 +185,13 @@ pub struct Detector {
     /// What a line logged at each level counts as, when that level's rule is on.
     error_level: Option<Severity>,
     fatal_level: Option<Severity>,
+    keep: Keep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Level {
     Quiet,
+    Warning,
     Loud(Severity),
 }
 
@@ -235,37 +251,43 @@ static STRONG: LazyLock<Regex> = LazyLock::new(|| {
 
 fn parse_level(word: &str) -> Option<Level> {
     match word.to_ascii_lowercase().as_str() {
-        "trace" | "debug" | "info" | "information" | "notice" | "warn" | "warning" => {
-            Some(Level::Quiet)
-        }
+        "trace" | "debug" | "info" | "information" | "notice" => Some(Level::Quiet),
+        "warn" | "warning" => Some(Level::Warning),
         "error" | "err" | "severe" => Some(Level::Loud(Severity::Error)),
         "critical" | "fatal" | "emergency" | "alert" | "panic" => Some(Level::Loud(Severity::Fatal)),
         _ => None,
     }
 }
 
-fn json_level(json: &Value) -> Option<Level> {
-    for key in ["level", "levelname", "log_level", "logLevel", "severity", "lvl"] {
+/// The field that holds a JSON line's level, as a word or a number.
+fn json_level_field(json: &Value) -> Option<&Value> {
+    let object = json.as_object()?;
+    ["level", "levelname", "log_level", "logLevel", "severity", "lvl"].iter().find_map(|key| {
         // Some loggers capitalize these.
-        let value = json.as_object().and_then(|o| o.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)));
-        match value.map(|(_, v)| v) {
-            Some(Value::String(s)) => return parse_level(s),
-            // Pino and Bunyan write numbers: 30 info, 40 warn, 50 error, 60 fatal.
-            Some(Value::Number(n)) => {
-                return match n.as_u64()? {
-                    10..=49 => Some(Level::Quiet),
-                    50..=59 => Some(Level::Loud(Severity::Error)),
-                    60 => Some(Level::Loud(Severity::Fatal)),
-                    _ => None,
-                }
-            }
-            _ => {}
-        }
+        object.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, v)| v).filter(|v| v.is_string() || v.is_number())
+    })
+}
+
+fn json_level(json: &Value) -> Option<Level> {
+    let field = json_level_field(json)?;
+    if let Some(word) = field.as_str() {
+        return parse_level(word);
     }
-    None
+    // Pino and Bunyan write numbers: 30 info, 40 warn, 50 error, 60 fatal.
+    match field.as_u64()? {
+        10..=39 => Some(Level::Quiet),
+        40..=49 => Some(Level::Warning),
+        50..=59 => Some(Level::Loud(Severity::Error)),
+        60 => Some(Level::Loud(Severity::Fatal)),
+        _ => None,
+    }
 }
 
 fn text_level(message: &str) -> Option<Level> {
+    parse_level(&text_level_word(message)?)
+}
+
+fn text_level_word(message: &str) -> Option<String> {
     let first = message.lines().next().unwrap_or("");
     // Only the header counts; "info" deep inside a sentence is not a level.
     let header: String = first.chars().take(110).collect();
@@ -276,12 +298,34 @@ fn text_level(message: &str) -> Option<Level> {
     if lower && word.start() > 1 && !header[..word.start()].ends_with("level=") {
         return None;
     }
-    parse_level(word.as_str())
+    Some(word.as_str().to_string())
 }
 
 /// CloudWatch's embedded metric format: numbers for graphs, written as a log line.
 fn is_metric(json: &Value) -> bool {
     json.get("_aws").and_then(|aws| aws.get("CloudWatchMetrics")).is_some_and(Value::is_array)
+}
+
+/// Why a line is or isn't an error.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
+pub enum Reason {
+    /// The pattern of the rule that matched.
+    Rule(String),
+    /// The level it was logged at.
+    Level(String),
+    Metric,
+    /// A rule matched, but only in a phrase such as "0 errors".
+    Negated,
+    NoMatch,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Verdict {
+    pub severity: Option<Severity>,
+    pub reason: Reason,
+    /// The patterns of every rule that matched, the most severe first.
+    pub matched: Vec<String>,
 }
 
 impl Detector {
@@ -305,14 +349,33 @@ impl Detector {
             compiled.push((regex, rule.severity));
         }
         if compiled.is_empty() {
-            return Err("Turn on at least one detection rule in Settings.".into());
+            return Err("Turn on at least one detection rule.".into());
         }
         Ok(Self {
             rules: compiled,
             aws_filter: aws_filter(rules),
             error_level: level_rule(rules, "error"),
             fatal_level: level_rule(rules, "fatal"),
+            keep: Keep::default(),
         })
+    }
+
+    pub fn keep(mut self, keep: Keep) -> Self {
+        self.keep = keep;
+        self
+    }
+
+    /// The part of a message the rules are matched against.
+    fn readable<'a>(&self, message: &'a str) -> Cow<'a, str> {
+        if self.keep.negated { message.into() } else { without_negated(message) }
+    }
+
+    fn is_quiet(&self, level: &Option<Level>) -> bool {
+        match level {
+            Some(Level::Quiet) => !self.keep.info,
+            Some(Level::Warning) => !self.keep.warning,
+            _ => false,
+        }
     }
 
     /// What the line's own level makes it, whatever its words are.
@@ -320,11 +383,52 @@ impl Detector {
         match json.and_then(json_level) {
             Some(Level::Loud(Severity::Fatal)) => return self.fatal_level,
             Some(Level::Loud(_)) => return self.error_level,
-            Some(Level::Quiet) => return None,
+            Some(Level::Quiet | Level::Warning) => return None,
             None => {}
         }
         let header: String = message.lines().next().unwrap_or("").chars().take(110).take_while(|c| *c != '{').collect();
         self.fatal_level.filter(|_| CRITICAL.is_match(&header))
+    }
+
+    /// The patterns of the rules that match, the most severe first.
+    fn matching(&self, rules: &[Rule], message: &str) -> Vec<String> {
+        let mut found: Vec<_> = rules
+            .iter()
+            .filter(|r| r.enabled)
+            .zip(&self.rules)
+            .filter(|(_, (regex, _))| regex.is_match(message))
+            .map(|(rule, (_, severity))| (std::cmp::Reverse(*severity as u8), rule.pattern.clone()))
+            .collect();
+        found.sort_by_key(|(severity, _)| *severity);
+        found.into_iter().map(|(_, pattern)| pattern).collect()
+    }
+
+    /// Classifies one line and says why. `rules` are the ones this was made from.
+    pub fn explain(&self, rules: &[Rule], message: &str, json: Option<&Value>) -> Verdict {
+        let severity = self.classify(message, json);
+        let mut matched = self.matching(rules, &self.readable(message));
+        let logged_as = json.and_then(json_level).or_else(|| text_level(message));
+        let level = || {
+            let field = json.and_then(json_level_field).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string));
+            Reason::Level(field.or_else(|| text_level_word(message)).unwrap_or_else(|| "CRITICAL".into()))
+        };
+        let reason = match (severity, matched.first()) {
+            (Some(_), Some(pattern)) => Reason::Rule(pattern.clone()),
+            (Some(_), None) if message.starts_with("panic: ") => Reason::Rule("panic:".into()),
+            (Some(_), None) => level(),
+            (None, Some(_)) if self.is_quiet(&logged_as) => level(),
+            (None, Some(_)) if json.is_some_and(is_metric) => Reason::Metric,
+            (None, None) if !self.matching(rules, message).is_empty() => Reason::Negated,
+            (None, _) => Reason::NoMatch,
+        };
+        if severity.is_none() {
+            matched.clear();
+        } else if matched.is_empty() {
+            // Its level made it an error, which the ERROR or FATAL rule covers.
+            let word = if logged_as == Some(Level::Loud(Severity::Error)) { "error" } else { "fatal" };
+            matched.extend(rules.iter().find(|r| r.enabled && r.pattern.eq_ignore_ascii_case(word)).map(|r| r.pattern.clone()));
+        }
+        Verdict { severity, reason, matched }
     }
 
     /// Returns the severity if this event is an error, or `None` if it is noise.
@@ -333,12 +437,12 @@ impl Detector {
         // A metric's name often has "error" in it, so only what the line says counts.
         // One logged as an error, or with a traceback, is read like any other line.
         let said = match json {
-            Some(json) if is_metric(json) && !matches!(level, Some(Level::Loud(_))) && !STRONG.is_match(message) => Some(json_message(json)?),
+            Some(json) if !self.keep.metric && is_metric(json) && !matches!(level, Some(Level::Loud(_))) && !STRONG.is_match(message) => Some(json_message(json)?),
             _ => None,
         };
         let by_level = self.by_level(message, json);
         let message = said.as_deref().unwrap_or(message);
-        let cleaned = without_negated(message);
+        let cleaned = self.readable(message);
         let matched = self
             .rules
             .iter()
@@ -347,8 +451,10 @@ impl Detector {
             .chain(by_level)
             .max_by_key(|s| *s as u8)?;
 
+        if self.is_quiet(&level) && !STRONG.is_match(message) {
+            return None;
+        }
         match level {
-            Some(Level::Quiet) if !STRONG.is_match(message) => None,
             Some(Level::Loud(Severity::Fatal)) => Some(Severity::Fatal),
             _ => Some(matched),
         }
@@ -525,6 +631,72 @@ mod tests {
             assert_eq!(classify(&metric(more)), Some(Severity::Error), "{more}");
         }
         assert_eq!(classify(r#"{"_aws":"none","error":"Error: boom"}"#), Some(Severity::Error));
+    }
+
+    #[test]
+    fn says_why_a_line_is_or_is_not_an_error() {
+        let rules = default_rules();
+        let detector = Detector::new(&rules).unwrap();
+        for (message, severity, reason) in [
+            ("KeyError: 'id'", Some(Severity::Error), Reason::Rule("Error:".into())),
+            ("ERROR Task timed out after 3.00 seconds", Some(Severity::Timeout), Reason::Rule("Task timed out".into())),
+            ("[ERROR] ValueException", Some(Severity::Error), Reason::Rule("ERROR".into())),
+            (r#"{"level":50,"msg":"payment declined"}"#, Some(Severity::Error), Reason::Level("50".into())),
+            ("[CRITICAL] database gone", Some(Severity::Fatal), Reason::Level("CRITICAL".into())),
+            ("panic: out of range", Some(Severity::Fatal), Reason::Rule("panic:".into())),
+            ("INFO error handler ready", None, Reason::Level("INFO".into())),
+            (r#"{"Level":"INFO","Message":"error: busy"}"#, None, Reason::Level("INFO".into())),
+            ("Finished with 0 errors, error=0", None, Reason::Negated),
+            (r#"{"_aws":{"CloudWatchMetrics":[]},"Error":1}"#, None, Reason::Metric),
+            ("INFO all good", None, Reason::NoMatch),
+        ] {
+            let verdict = detector.explain(&rules, message, find_json(message).as_ref());
+            assert_eq!((verdict.severity, verdict.reason), (severity, reason), "{message}");
+        }
+        let json = serde_json::to_value(detector.explain(&rules, "INFO error", None)).unwrap();
+        assert_eq!(json.to_string(), r#"{"severity":null,"reason":{"kind":"level","detail":"INFO"},"matched":[]}"#);
+    }
+
+    #[test]
+    fn lists_every_rule_that_matched() {
+        let rules = default_rules();
+        let matched = |message: &str| Detector::new(&rules).unwrap().explain(&rules, message, find_json(message).as_ref()).matched;
+        assert_eq!(matched("[ERROR] KeyError: 'id'"), ["ERROR", "Error:"]);
+        assert_eq!(matched("ERROR Task timed out after 3.00 seconds"), ["Task timed out", "ERROR"]);
+        assert_eq!(matched(r#"{"level":50,"msg":"payment declined"}"#), ["ERROR"]);
+        assert_eq!(matched("[CRITICAL] database gone"), ["FATAL"]);
+        assert!(matched("INFO error handler ready").is_empty());
+    }
+
+    #[test]
+    fn warnings_count_only_when_asked_and_matched() {
+        let rules = default_rules();
+        let check = |message: &str, warning| Detector::new(&rules).unwrap().keep(Keep { warning, ..Keep::default() }).classify(message, find_json(message).as_ref());
+        for message in ["WARN Error: could not save", r#"{"level":"WARNING","message":"Error: busy"}"#, r#"{"level":40,"msg":"error calling api"}"#] {
+            assert_eq!(check(message, false), None, "{message}");
+            assert_eq!(check(message, true), Some(Severity::Error), "{message}");
+        }
+        assert_eq!(check("WARN disk is filling up", true), None);
+        assert_eq!(check("INFO error handler ready", true), None);
+    }
+
+    #[test]
+    fn each_kind_of_noise_can_be_kept() {
+        let rules = default_rules();
+        let none = Keep::default();
+        for (message, keep) in [
+            ("INFO error handler ready", Keep { info: true, ..none }),
+            ("Finished with no error", Keep { negated: true, ..none }),
+            (r#"{"_aws":{"CloudWatchMetrics":[]},"Error":1}"#, Keep { metric: true, ..none }),
+        ] {
+            let json = find_json(message);
+            let verdict = |keep| Detector::new(&rules).unwrap().keep(keep).explain(&rules, message, json.as_ref());
+            assert_eq!(verdict(none).severity, None, "{message}");
+            assert_eq!(verdict(keep).severity, Some(Severity::Error), "{message}");
+            assert_eq!(verdict(keep).matched, ["ERROR"], "{message}");
+        }
+        let keep: Keep = serde_json::from_str(r#"{"info":true}"#).unwrap();
+        assert!(keep.info && !keep.warning);
     }
 
     #[test]

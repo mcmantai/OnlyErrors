@@ -1,6 +1,6 @@
 [package]
 name = "only-errors"
-version = "0.7.0"
+version = "0.8.0"
 license = "MIT"
 repository = "https://github.com/mcmantai/OnlyErrors"
 description = "Read-only AWS error viewer. Errors only, no noise."

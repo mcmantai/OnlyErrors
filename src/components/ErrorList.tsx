@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ago, foundIn, formatTime, headline, type ErrorGroup, type Sort, type SortKey } from "../lib";
 import type { Severity } from "../types";
 import { Icon } from "./Icon";
@@ -53,6 +53,8 @@ export function Placeholders({ grouped }: { grouped: boolean }) {
 interface Props {
   /** One row each. Without grouping, every row holds a single event. */
   rows: ErrorGroup[];
+  /** What the rows were made from. A new one means more errors were found. */
+  source: unknown;
   grouped: boolean;
   /** More of the time range is left to search, so counts may still grow. */
   partial: boolean;
@@ -66,11 +68,30 @@ interface Props {
   onStep: (by: -1 | 1) => void;
 }
 
-export function ErrorList({ rows, grouped, partial, showDate, needle, selectedKey, onSelect, onStep }: Props) {
+export function ErrorList({ rows, source, grouped, partial, showDate, needle, selectedKey, onSelect, onStep }: Props) {
   const list = useRef<HTMLUListElement>(null);
   const id = useId();
   const [now, setNow] = useState(Date.now);
   const chosen = rows.findIndex((r) => r.key === selectedKey);
+
+  // Only errors that were just found slide in, not ones a filter or sort brings back.
+  const seen = useRef(new Set<string>());
+  const last = useRef<unknown>(null);
+  useLayoutEffect(() => {
+    const found = last.current !== source && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    last.current = source;
+    let moved = 0;
+    rows.forEach(({ key }, i) => {
+      if (seen.current.has(key)) return;
+      seen.current.add(key);
+      if (found && moved < 12) {
+        list.current!.children[i].animate(
+          [{ opacity: 0, transform: "translateY(-10px)", background: "var(--wash)" }, {}],
+          { duration: 350, delay: 45 * moved++, easing: "cubic-bezier(.2, .8, .3, 1)", fill: "backwards" },
+        );
+      }
+    });
+  }, [rows, source]);
 
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });

@@ -29,6 +29,8 @@ The app is created in `src-tauri/target/release/bundle`. To update, run `git pul
 
 Press ⌘K (Ctrl+K elsewhere) for the command palette. It runs any action or saved query, changes the time range, profile or region, and shows the errors in a log group when you type part of its name. To search several log groups at once, press Tab on each one, then Return.
 
+To keep one search while you run another, press ⌘T or the plus button for a new tab. Tabs sit along the bottom of the window, and each has its own results, filters, profile and region. Double-click a tab to rename it. Tabs close when you quit.
+
 To change a saved query, choose **Manage saved queries** from the bookmark menu, pick it on the left, then choose **Edit**. If you run one and then change the search, the same menu offers to update it.
 
 Typing in the search box filters the errors already on screen. Press Return to search AWS for the text. Click a column heading to sort by it, and again to reverse the order.
@@ -41,6 +43,8 @@ Typing in the search box filters the errors already on screen. Press Return to s
 | ⌘S | Save this query |
 | ⌘E | Export as CSV |
 | ⌘1, ⌘2, ⌘, | Errors, saved queries, settings |
+| ⌘T, ⌘W | Open or close a tab |
+| ⌃Tab, ⌃⇧Tab | Next or previous tab |
 | ⌘G | Switch between grouped errors and every event |
 | ↑ ↓ Esc | Move through the errors, close the details |
 | ← → | Newer or older occurrence of the selected error |

@@ -1,4 +1,5 @@
-import { useDeferredValue, useEffect, useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api";
 import type { Draft, Results } from "../App";
 import { Icon } from "../components/Icon";
@@ -7,6 +8,7 @@ import { Divider, savedWidth } from "../components/Divider";
 import { ErrorList, ListHeader, Placeholders } from "../components/ErrorList";
 import { LogGroupPicker } from "../components/LogGroupPicker";
 import { Menu } from "../components/Menu";
+import { SleepingBug } from "../components/SleepingBug";
 import { CustomRange, RangePicker } from "../components/RangePicker";
 import { describeRange, errorText, formatTime, groupEvents, ignoredBy, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, withoutRepeats, type Sort } from "../lib";
 import type { LeaveOut, LogGroups, Profile, Rule, SavedQuery, Severity } from "../types";
@@ -24,7 +26,9 @@ const SEVERITIES: { value: Severity | ""; label: string }[] = [
 export type ExploreAction = "pick" | "search" | "save" | "csv" | "json";
 
 interface Props {
-  /** Another screen is in front. */
+  /** Where to put the controls below the list, when not in the list itself. */
+  foot: HTMLElement | null;
+  /** Another tab or screen is in front. */
   hidden: boolean;
   /** The user's own entries on it are applied here. */
   leaveOut: LeaveOut[];
@@ -52,8 +56,12 @@ interface Props {
   onSaved: () => Promise<SavedQuery[]>;
 }
 
-export function Explore(props: Props) {
-  const { hidden, leaveOut, draft, setDraft, results, running, error, onRun, onMore, onStop, broad, onBroad, grouped, onGrouped, accountId, onLoaded, action, onActionDone } = props;
+/** One search. A tab that stays hidden isn't drawn again until it is shown. */
+export const Explore = memo(ExploreTab, (before, after) => before.hidden && after.hidden);
+
+function ExploreTab(props: Props) {
+  const { foot, hidden, leaveOut, draft, setDraft, results, running, error, onRun, onMore, onStop, broad, onBroad, grouped, onGrouped, accountId, onLoaded, action, onActionDone } = props;
+  const root = useRef<HTMLElement>(null);
   const [severity, setSeverity] = useState<Severity | "">("");
   const [type, setType] = useState("");
   const [showIgnored, setShowIgnored] = useState(false);
@@ -128,12 +136,27 @@ export function Explore(props: Props) {
     onActionDone();
     if (action === "pick") setPicking(true);
     else if (action === "save") setSaving(draft.logGroups.length > 0);
-    else if (action === "search") document.querySelector<HTMLInputElement>(".searchbar input[type=search]")?.select();
+    else if (action === "search") root.current?.querySelector<HTMLInputElement>(".searchbar input[type=search]")?.select();
     else if (visible.length > 0) void exportAs(action);
   });
 
+  const footer = (events.length > 0 || running) && (
+    <>
+      <div className="toggle" role="group" aria-label="View">
+        <button aria-pressed={grouped} onClick={() => onGrouped(true)}>Grouped</button>
+        <button aria-pressed={!grouped} onClick={() => onGrouped(false)}>Every event</button>
+      </div>
+      {visible.length > 0 && (
+        <Menu
+          label="Export" action className="quiet export" width={170} value="" onChange={(format) => void exportAs(format)}
+          options={[{ value: "csv", label: "Export as CSV" }, { value: "json", label: "Export as JSON" }]}
+        ><Icon name="download" />Export</Menu>
+      )}
+    </>
+  );
+
   return (
-    <main className="explore" hidden={hidden}>
+    <main className="explore" hidden={hidden} ref={root}>
       <div className="top">
         <form className="searchbar" onSubmit={(e) => { e.preventDefault(); onRun(); }}>
           <LogGroupPicker
@@ -215,7 +238,7 @@ export function Explore(props: Props) {
             {visible.length > 0 ? (
               <>
                 <ErrorList
-                  rows={shown} grouped={grouped} partial={partial} showDate={showDate} needle={needle}
+                  rows={shown} source={results?.events} grouped={grouped} partial={partial} showDate={showDate} needle={needle}
                   selectedKey={row?.key ?? null} onSelect={(r) => setSelectedId(r?.events[0].id ?? null)} onStep={step}
                 />
                 <div className="more">
@@ -229,25 +252,13 @@ export function Explore(props: Props) {
               <Empty {...props} filtered={events.length > 0} ignored={events.length === 0 && ignoredCount > 0} text={needle && matching.length === 0 ? draft.search.trim() : ""} complete={narrower && !partial} onPick={() => setPicking(true)} onSave={() => setSaving(true)} />
             )}
           </div>
-          {(events.length > 0 || running) && (
-            <div className="list-foot">
-              <div className="toggle" role="group" aria-label="View">
-                <button aria-pressed={grouped} onClick={() => onGrouped(true)}>Grouped</button>
-                <button aria-pressed={!grouped} onClick={() => onGrouped(false)}>Every event</button>
-              </div>
-              {visible.length > 0 && (
-                <Menu
-                  label="Export" action className="quiet export" width={170} value="" onChange={(format) => void exportAs(format)}
-                  options={[{ value: "csv", label: "Export as CSV" }, { value: "json", label: "Export as JSON" }]}
-                ><Icon name="download" />Export</Menu>
-              )}
-            </div>
-          )}
+          {footer && !foot && <div className="list-foot">{footer}</div>}
         </div>
         {selected && <Divider width={detailWidth} onChange={setDetailWidth} />}
         {row && selected && results && <Detail key={row.key} request={results.request} event={selected} events={row.events} partial={partial} onStep={step} onClose={() => setSelectedId(null)} />}
       </div>
 
+      {footer && foot && !hidden && createPortal(footer, foot)}
       {saving && <SaveDialog {...props} onClose={() => setSaving(false)} />}
     </main>
   );
@@ -301,6 +312,16 @@ function Empty({ profiles, draft, results, running, broad, error, onMore, onRun,
   }
   if (results && results.missing.length === results.request.logGroups.length) {
     return <div className="empty"><h2>Nothing to search</h2><p>The log groups you chose no longer exist in this region.</p><button onClick={onPick}>Choose log groups</button></div>;
+  }
+  if (results && !results.request.search.trim()) {
+    return (
+      <div className="empty">
+        <SleepingBug />
+        <h2>All clear</h2>
+        <p>No errors in this time range. Very recent logs can take a minute to appear.</p>
+        <button onClick={onSave}>Save query</button>
+      </div>
+    );
   }
   if (results) {
     return (

@@ -142,12 +142,40 @@ async fn with_client<T, F: Future<Output = Result<T, String>>>(profile: &str, re
     }
 }
 
+/// FilterLogEvents calls to start each second, a little under what AWS allows. The
+/// limits are 25 in us-east-1, 5 in a few other regions and 10 in the rest.
+fn calls_per_second(region: &str) -> u32 {
+    match region {
+        "us-east-1" => 20,
+        "ap-northeast-3" | "ap-southeast-3" | "ca-west-1" | "eu-central-1" | "il-central-1" => 4,
+        _ => 8,
+    }
+}
+
+/// When the next call to each account and region may start.
+static NEXT_CALL: LazyLock<Mutex<HashMap<(String, String), Instant>>> = LazyLock::new(Mutex::default);
+
+/// Waits until another search call is allowed. After a quiet moment, half a second's
+/// worth may start together.
+async fn wait_for_turn(profile: &str, region: &str) {
+    let gap = Duration::from_secs(1) / calls_per_second(region);
+    let at = {
+        let mut next = NEXT_CALL.lock().await;
+        let now = Instant::now();
+        let earliest = now.checked_sub(Duration::from_millis(500)).unwrap_or(now);
+        let at = next.entry((profile.to_string(), region.to_string())).or_insert(earliest);
+        *at = (*at).max(earliest) + gap;
+        *at
+    };
+    tokio::time::sleep(at.saturating_duration_since(Instant::now())).await;
+}
+
 async fn client(profile: &str, region: &str) -> Client {
     let shared = config(profile, region).await;
     Client::from_conf(
         aws_sdk_cloudwatchlogs::config::Builder::from(&shared)
             .interceptor(ReadOnlyGuard)
-            // Some regions allow only 5 FilterLogEvents calls a second.
+            // Others using the account share its limit, so a call can still be refused.
             .retry_config(RetryConfig::standard().with_max_attempts(8))
             .build(),
     )
@@ -266,6 +294,8 @@ pub struct SearchStep {
     token: Option<String>,
     /// The log group no longer exists.
     missing: bool,
+    /// How long AWS took to answer, without the wait for our turn.
+    took_ms: u64,
 }
 
 /// Searches one log group for a short while, newest events first.
@@ -286,7 +316,10 @@ async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchSt
     let began = Instant::now();
     let mut token = request.token.clone();
     let mut events = Vec::new();
+    let mut took = Duration::ZERO;
     loop {
+        wait_for_turn(&request.profile, &request.region).await;
+        let sent = Instant::now();
         let page = client
             .filter_log_events()
             .log_group_name(&request.log_group)
@@ -297,11 +330,13 @@ async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchSt
             .set_next_token(token.clone())
             .send()
             .await;
+        took += sent.elapsed();
+        let took_ms = took.as_millis() as u64;
         let page = match page {
             Ok(page) => page,
             // One deleted log group shouldn't stop the search of the others.
             Err(e) if e.as_service_error().is_some_and(|e| e.is_resource_not_found_exception()) => {
-                return Ok(SearchStep { events, token: None, missing: true });
+                return Ok(SearchStep { events, token: None, missing: true, took_ms });
             }
             Err(e) => return Err(explain(e, &request.profile, LOGS_ACCESS)),
         };
@@ -310,7 +345,7 @@ async fn search_with(client: &Client, request: SearchRequest) -> Result<SearchSt
         let next = page.next_token.filter(|t| token.as_ref() != Some(t));
         token = next;
         if token.is_none() || began.elapsed() >= STEP || events.len() >= STEP_EVENTS {
-            return Ok(SearchStep { events, token, missing: false });
+            return Ok(SearchStep { events, token, missing: false, took_ms });
         }
     }
 }

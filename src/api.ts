@@ -18,8 +18,8 @@ export const api = {
   profiles: () => call<Profile[]>("list_profiles"),
   logGroups: (profile: string, region: string, pattern?: string) =>
     call<LogGroups>("list_log_groups", { profile, region, pattern }),
-  search: ({ logGroups: _, ...request }: QueryRequest, { logGroup, token }: Pending) =>
-    call<SearchStep>("search", { request: { ...request, logGroup, token } }),
+  search: ({ logGroups: _, ...request }: QueryRequest, { logGroup, startMs, endMs, token }: Pending) =>
+    call<SearchStep>("search", { request: { ...request, logGroup, startMs, endMs, token } }),
   requestLogs: (request: LinesRequest) => call<RequestLogs>("request_logs", { request }),
   stateMachines: (profile: string, region: string) => call<Machines>("state_machines", { profile, region }),
   openStateMachine: (arn: string) => call<void>("open_state_machine", { arn }),

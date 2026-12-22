@@ -86,7 +86,7 @@ Drag the panel's left edge to change its width, or double-click the edge to rese
 
 ## Cost
 
-Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs Insights does charge per GB scanned, so the app doesn't use it and the guard blocks it. AWS's normal data transfer rates apply to what is downloaded, which is the lines that match your rules and the lines of each request you open. Looking up state machines only reads their definitions; AWS charges for running them, which the app can't do. Searching very large log groups or long time ranges can be slow; you can stop at any time and continue later.
+Searches use `FilterLogEvents`, which has no per-GB scan charge. CloudWatch Logs Insights does charge per GB scanned, so the app doesn't use it and the guard blocks it. AWS's normal data transfer rates apply to what is downloaded, which is the lines that match your rules and the lines of each request you open. Looking up state machines only reads their definitions; AWS charges for running them, which the app can't do. Searches are split into pieces of time that are read side by side, newest first, and the app stays under the number of calls AWS allows each second. Very large log groups can still be slow; you can stop at any time and continue later.
 
 ## How errors are found
 

@@ -9,6 +9,7 @@ import { Icon } from "./components/Icon";
 import { MAX_TABS, tabNames, Tabs } from "./components/Tabs";
 import { regionName, regionOptions } from "./regions";
 import { Explore, type ExploreAction } from "./screens/Explore";
+import { atOnce, everything, searchAll } from "./search";
 import { Saved } from "./screens/Saved";
 import { SettingsScreen } from "./screens/Settings";
 import type { ErrorEvent, LogGroups, Pending, Profile, QueryRequest, SavedQuery, Settings, TimeRange } from "./types";
@@ -26,7 +27,7 @@ export interface Draft {
 export interface Results {
   request: QueryRequest;
   events: ErrorEvent[];
-  /** Log groups not searched to the end yet, because of Stop, an error or a full page. */
+  /** What isn't searched yet, because of Stop, an error or a full page. */
   pending: Pending[];
   /** Log groups that were skipped because they no longer exist. */
   missing: string[];
@@ -45,11 +46,6 @@ export interface Tab {
   error: string | null;
 }
 const newSearch = (id: number, draft: Draft): Tab => ({ id, title: "", draft, results: null, running: false, broad: null, error: null });
-
-/** Log groups searched at the same time in one tab. AWS allows 5 to 25 calls a second. */
-const PARALLEL = 3;
-/** Errors to collect from one log group before waiting for "Load older errors". */
-const PER_GROUP = 1000;
 
 type Screen = "Explore" | "Saved Queries" | "Settings";
 
@@ -203,34 +199,16 @@ export default function App() {
 
   const execute = async (id: number, request: QueryRequest, previous: Results | null) => {
     const current = startRun(id);
-    const left = new Set<Pending>(
-      previous ? previous.pending.map((p) => ({ ...p })) : request.logGroups.map((logGroup) => ({ logGroup, token: null })),
-    );
-    const queue = [...left];
+    const pending = previous?.pending ?? everything(request);
     let events = previous?.events ?? [];
     let missing = previous?.missing ?? [];
-    const publish = () => patch(id, { results: { request, events, missing, pending: [...left].map((p) => ({ ...p })) } });
-
-    patch(id, { running: true, broad: null, error: null });
-    publish();
-
-    const worker = async () => {
-      for (let group = queue.shift(); group; group = queue.shift()) {
-        let found = 0;
-        do {
-          const step = await api.search(request, group);
-          if (!current()) return;
-          events = mergeEvents(events, step.events.map((e) => ({ ...e, accountId: null, fingerprint: fingerprint(e) })));
-          found += step.events.length;
-          if (step.missing) missing = [...missing, group.logGroup];
-          group.token = step.token;
-          if (!step.token) left.delete(group);
-          publish();
-        } while (group.token && found < PER_GROUP);
-      }
-    };
+    patch(id, { running: true, broad: null, error: null, results: { request, events, missing, pending } });
     try {
-      await Promise.all(Array.from({ length: PARALLEL }, worker));
+      await searchAll(pending, atOnce(request.region), (piece) => api.search(request, piece), current, (piece, step, left) => {
+        events = mergeEvents(events, step.events.map((e) => ({ ...e, accountId: null, fingerprint: fingerprint(e) })));
+        if (step.missing && !missing.includes(piece.logGroup)) missing = [...missing, piece.logGroup];
+        patch(id, { results: { request, events, missing, pending: left } });
+      });
       if (current()) patch(id, { running: false });
     } catch (e) {
       if (!current()) return;

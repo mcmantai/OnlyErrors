@@ -37,26 +37,36 @@ const samples: Sample[] = [
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-/** Three steps per log group, so progress, Stop and resuming can be seen. */
+const MINUTE = 60_000;
+
+/** Errors sit at fixed times, so a split range finds the same ones. Long ranges take many steps. */
 function step(request: Omit<QueryRequest, "logGroups"> & { logGroup: string; token: string | null }): SearchStep {
-  const number = Number(request.token ?? 0);
-  const span = (request.endMs - request.startMs) / 3;
-  const end = request.endMs - span * number;
+  const span = request.endMs - request.startMs;
+  const end = request.token ? Number(request.token) : request.endMs;
+  const start = Math.max(request.startMs, end - (span <= 61 * MINUTE ? 20 : 480) * MINUTE + 1);
   const lambdaFunction = request.logGroup.startsWith("/aws/lambda/") ? request.logGroup.slice(12) : null;
-  const own = samples.filter((s) => s.group === request.logGroup);
-  const events = Array.from({ length: own.length * 4 }, (_, i) => {
-    const { group: logGroup, ...sample } = own[i % own.length];
-    const n = groups.indexOf(logGroup) * 50 + number * 8 + i;
-    return {
-      ...sample, summary: sample.summary.replace("30.03", `30.0${i % 10}`), id: `${logGroup} ${number}-${i}`, timestampMs: Math.round(end - (span * (i + 0.4 + (n % 7) / 10)) / (own.length * 4 + 1)),
-      region: request.region, logGroup, logStream: lambdaFunction ? `2026/12/17/[$LATEST]${id(n).replaceAll("-", "")}` : "web/app/7c1e",
-      requestId: lambdaFunction ? id(n) : null, lambdaFunction,
-    };
+  const recent = Date.now() - 60 * MINUTE;
+  const events = samples.filter((s) => s.group === request.logGroup).flatMap(({ group: logGroup, ...sample }, i) => {
+    const times: number[] = [];
+    // Every 5 minutes in the last hour, and every 2 hours before that.
+    for (let slot = Math.floor(end / (5 * MINUTE)); slot * 5 * MINUTE >= start - 5 * MINUTE; slot--) {
+      const at = slot * 5 * MINUTE + (i * 70 + 11) * 1000;
+      if (at >= start && at <= end && (at >= recent || slot % 24 === 0)) times.push(at);
+    }
+    return times.map((timestampMs) => {
+      const n = groups.indexOf(logGroup) * 50 + Math.floor(timestampMs / (5 * MINUTE)) % 50_000 + i;
+      return {
+        ...sample, summary: sample.summary.replace("30.03", `30.0${n % 10}`), id: `${logGroup} ${timestampMs}-${i}`, timestampMs,
+        region: request.region, logGroup, logStream: lambdaFunction ? `2026/12/17/[$LATEST]${id(n).replaceAll("-", "")}` : "web/app/7c1e",
+        requestId: lambdaFunction ? id(n) : null, lambdaFunction,
+      };
+    });
   });
   return {
     events: events.filter((e) => e.raw.toLowerCase().includes(request.search.toLowerCase())),
-    token: number < 2 ? String(number + 1) : null,
+    token: start > request.startMs ? String(start - 1) : null,
     missing: false,
+    tookMs: 700,
   };
 }
 
@@ -100,7 +110,7 @@ export async function demo(command: string, args: Record<string, any>): Promise<
     case "search":
       if (args.request.search === "fail") throw 'The sign-in for "staging" has expired. If it uses SSO, run: aws sso login --profile staging';
       // Acts like a log group that was deleted after being chosen.
-      if (args.request.logGroup === localStorage.getItem("demoGone")) return { events: [], token: null, missing: true };
+      if (args.request.logGroup === localStorage.getItem("demoGone")) return { events: [], token: null, missing: true, tookMs: 100 };
       return step(args.request);
     // A rough version of the real check, which is in Rust.
     case "check_line": {

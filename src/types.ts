@@ -100,6 +100,8 @@ export interface SearchStep {
   token: string | null;
   /** The log group no longer exists. */
   missing: boolean;
+  /** How long AWS took to answer. */
+  tookMs: number;
 }
 
 export interface RequestLine {
@@ -149,8 +151,11 @@ export interface Machines {
   unchecked: number;
 }
 
-/** A log group that still has some of the time range left to search. */
+/** Part of a log group's time range that still has to be searched. */
 export interface Pending {
   logGroup: string;
+  startMs: number;
+  endMs: number;
+  /** Where the last step stopped. */
   token: string | null;
 }

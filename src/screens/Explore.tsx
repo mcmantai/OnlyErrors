@@ -11,6 +11,7 @@ import { Menu } from "../components/Menu";
 import { SleepingBug } from "../components/SleepingBug";
 import { CustomRange, RangePicker } from "../components/RangePicker";
 import { describeRange, errorText, formatTime, groupEvents, ignoredBy, keys, needleOf, NEWEST_FIRST, plural, sortEvents, toCsv, withoutRepeats, type Sort } from "../lib";
+import { progress } from "../search";
 import type { LeaveOut, LogGroups, Profile, Rule, SavedQuery, Severity } from "../types";
 
 const ROWS = 200;
@@ -119,6 +120,8 @@ function ExploreTab(props: Props) {
   const day = (ms: number) => formatTime(ms).slice(0, 10);
   const showDate = request !== undefined && day(request.startMs) !== day(request.endMs);
   const searching = running && results !== null;
+  const groupsDone = groupCount - new Set(results?.pending.map((p) => p.logGroup)).size;
+  const done = results ? Math.floor(progress(results.request, results.pending) * 100) : 0;
   const ready = draft.profile !== "" && draft.logGroups.length > 0;
 
   const exportAs = async (format: string) => {
@@ -198,7 +201,7 @@ function ExploreTab(props: Props) {
 
       <div className={selected ? "split" : "split closed"} style={{ "--detail": `${detailWidth}%` } as CSSProperties}>
         <div className="panel list">
-          {searching && <Progress done={groupCount - results.pending.length} of={groupCount} />}
+          {searching && <Progress done={done} known={groupCount > 1 || done > 0} />}
           {(found.length > 0 || running) && (
             <div className="list-top">
               <div className="filters" role="group" aria-label="Severity">
@@ -225,7 +228,7 @@ function ExploreTab(props: Props) {
               )}
               {searching && (
                 <span className="progress" role="status">
-                  {groupCount > 1 ? `Searched ${groupCount - results.pending.length} of ${groupCount} log groups` : "Searching"}
+                  {groupCount > 1 ? `Searched ${groupsDone} of ${groupCount} log groups` : done > 0 ? `Searched ${done}% of the time range` : "Searching"}
                 </span>
               )}
             </div>
@@ -264,9 +267,9 @@ function ExploreTab(props: Props) {
   );
 }
 
-function Progress({ done, of }: { done: number; of: number }) {
-  // One log group gives no way to tell how far along it is.
-  return <div className={of > 1 ? "bar" : "bar unknown"} aria-hidden="true"><i style={of > 1 ? { width: `${Math.max(4, (done / of) * 100)}%` } : undefined} /></div>;
+function Progress({ done, known }: { /** In percent. */ done: number; known: boolean }) {
+  // One log group gives no way to tell how far along it is until it is split.
+  return <div className={known ? "bar" : "bar unknown"} aria-hidden="true"><i style={known ? { width: `${Math.max(4, done)}%` } : undefined} /></div>;
 }
 
 function Empty({ profiles, draft, results, running, broad, error, onMore, onRun, filtered, ignored, text, complete, savedQueries, onOpenSaved, onPick, onSave }: Props & {

@@ -123,39 +123,65 @@ fn aws_regex(pattern: &str) -> Option<String> {
     (!out.is_empty() && !out.ends_with('|')).then_some(out)
 }
 
+fn aws_literal(literal: &str) -> String {
+    let mut out = String::new();
+    literal.chars().for_each(|c| push_aws_char(&mut out, c));
+    out
+}
+
+/// A whole word in AWS syntax, which has no `\b` and no groups. Otherwise "error" also
+/// brings in every line with a field such as "error_count", which can be most of a log.
+fn aws_word(word: &str) -> Vec<String> {
+    // In JSON, a line break or tab before the word is written as \n, \r or \t.
+    const BEFORE: &str = "[^A-Za-mo-qsu-z0-9_]";
+    const AFTER: &str = "[^A-Za-z0-9_]";
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let before: &[&str] = if is_word(word.chars().next()) { &["^", BEFORE] } else { &[""] };
+    let after: &[&str] = if is_word(word.chars().last()) { &["$", AFTER] } else { &[""] };
+    let literal = aws_literal(word);
+    before.iter().flat_map(|b| after.iter().map(move |a| (b, a))).map(|(b, a)| format!("{b}{literal}{a}")).collect()
+}
+
 fn aws_filter(rules: &[Rule]) -> Option<String> {
     let enabled = || rules.iter().filter(|r| r.enabled);
-    let mut literals: Vec<String> =
-        enabled().filter(|r| r.kind != MatchKind::Regex).map(|r| r.pattern.to_lowercase()).collect();
-    // "error" already covers "error:".
-    literals.sort_by_key(String::len);
-    let mut kept: Vec<String> = Vec::new();
-    for literal in literals {
-        if !kept.iter().any(|k| literal.contains(k.as_str())) {
-            kept.push(literal);
+    let literals = |kinds: &[MatchKind]| {
+        let mut all: Vec<String> = enabled().filter(|r| kinds.contains(&r.kind)).map(|r| r.pattern.to_lowercase()).collect();
+        // "error" already covers "error:".
+        all.sort_by_key(String::len);
+        let mut kept: Vec<String> = Vec::new();
+        for literal in all {
+            if !kept.iter().any(|k| literal.contains(k.as_str())) {
+                kept.push(literal);
+            }
         }
-    }
-    let mut parts: Vec<String> = kept
-        .iter()
-        .map(|literal| {
-            let mut out = String::new();
-            literal.chars().for_each(|c| push_aws_char(&mut out, c));
-            out
-        })
-        .collect();
+        kept
+    };
+    let contains = literals(&[MatchKind::Contains]);
+    let mut words: Vec<String> = enabled().filter(|r| r.kind == MatchKind::Word).map(|r| r.pattern.to_lowercase()).collect();
+    words.retain(|w| !contains.iter().any(|c| w.contains(c.as_str())));
+    words.sort();
+    words.dedup();
+
+    let exact: Vec<String> = words.iter().flat_map(|w| aws_word(w)).chain(contains.iter().map(|c| aws_literal(c))).collect();
+    let loose: Vec<String> = literals(&[MatchKind::Contains, MatchKind::Word]).iter().map(|l| aws_literal(l)).collect();
+    let mut regexes = Vec::new();
     for rule in enabled().filter(|r| r.kind == MatchKind::Regex) {
-        parts.push(aws_regex(&rule.pattern)?);
+        regexes.push(aws_regex(&rule.pattern)?);
     }
-    let join = |parts: &[String]| Some(format!("%{}%", parts.join("|"))).filter(|f| f.len() <= MAX_AWS_FILTER);
-    let filter = join(&parts)?;
+    let mut levels = Vec::new();
     if level_rule(rules, "error").is_some() {
-        parts.extend(aws_regex(r#"level"\s*:\s*5\d"#));
+        levels.extend(aws_regex(r#"level"\s*:\s*5\d"#));
     }
     if level_rule(rules, "fatal").is_some() {
-        parts.extend([r#"level"\s*:\s*60"#, "critical", "panic"].into_iter().filter_map(aws_regex));
+        levels.extend([r#"level"\s*:\s*60"#, "critical", "panic"].into_iter().filter_map(aws_regex));
     }
-    // Long custom rules may leave no room. Going without beats downloading everything.
-    join(&parts).or(Some(filter))
+    // Long custom rules may leave no room. A slower search beats missing the levels, and
+    // missing those beats downloading everything.
+    let none = Vec::new();
+    let mut filters = [(&exact, &levels), (&loose, &levels), (&exact, &none), (&loose, &none)]
+        .into_iter()
+        .map(|(text, levels)| format!("%{}%", [&text[..], &regexes, levels].concat().join("|")));
+    filters.find(|filter| filter.len() <= MAX_AWS_FILTER)
 }
 
 /// The ERROR and FATAL rules also cover other ways of logging at that level, such as
@@ -485,7 +511,7 @@ mod tests {
     fn aws_filter_uses_only_supported_syntax() {
         let filter = aws_filter(&default_rules()).unwrap();
         // Leaves room for rules of your own.
-        assert!(filter.len() < MAX_AWS_FILTER / 2, "{}", filter.len());
+        assert!(filter.len() < MAX_AWS_FILTER * 3 / 4, "{}", filter.len());
         let inner = filter.trim_matches('%');
         assert!(inner.chars().all(|c| c.is_ascii_alphanumeric() || r":_#=@/;,-^$?[]{}|\*+.".contains(c)), "{filter}");
         assert!(!inner.contains(r"\b"));
@@ -499,6 +525,38 @@ mod tests {
         rules[0].kind = MatchKind::Contains;
         rules[0].pattern = "50% (naïve) %".into();
         assert!(aws_lets_through(&rules, "at 50% (Naïve) % now"));
+    }
+
+    #[test]
+    fn aws_filter_asks_for_whole_words() {
+        for message in [
+            r#"{"message":"done","error_count": 0}"#, r#"{"created_in_error": false}"#, "3 errors_total", "myerror", "semifatal",
+        ] {
+            assert!(!aws_lets_through(&default_rules(), message), "{message}");
+            assert_eq!(classify(message), None, "{message}");
+        }
+        // AWS must let through every line the app would call an error.
+        for before in ["", " ", "[", "\"", "\n", "\t", "\u{1b}[31m ", "x", "_", "7", "-", "é", "❌", "my"] {
+            for word in ["ERROR", "error", "Fatal", "Error:", "KeyError", "Exception"] {
+                for after in ["", " ", "]", "\"", "\n", ":", "s", "_count", "\u{1b}[0m", "—", ": bad"] {
+                    let message = format!("{before}{word}{after}");
+                    let metric = serde_json::json!({ "_aws": { "CloudWatchMetrics": [] }, "message": message }).to_string();
+                    for line in [message.clone(), format!("start {message} end"), serde_json::json!({ "message": message }).to_string(), metric] {
+                        assert!(classify(&line).is_none() || aws_lets_through(&default_rules(), &line), "{line:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aws_filter_covers_words_with_punctuation() {
+        let mut rules = regex_rule("[E42]");
+        rules[0].kind = MatchKind::Word;
+        assert!(aws_lets_through(&rules, "a[E42]b"));
+        rules[0].pattern = "exit 1".into();
+        assert!(aws_lets_through(&rules, "exit 1"));
+        assert!(!aws_lets_through(&rules, "exit 12"));
     }
 
     #[test]
